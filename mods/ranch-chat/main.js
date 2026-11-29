@@ -1,13 +1,13 @@
 // Ranch Chat, a side panel (Files and Changes live beside it): talk with a parrot that knows your living agents.
 // What it knows, fresh with every message: each agent's recent screen (hc read), its folder's git (branch, changes,
 // last commits; on another machine through `hc exec --on`) and, for agents on this computer, the code itself, which
-// the parrot may read with read-only tools. The answer is one `claude -p` call with the model you pick. It never
+// the parrot may read and search (never a shell, never secret files; see claudeArgs). The answer is one `claude -p` call with the model you pick. It never
 // writes anything and never sends a word to an agent.
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, ScrollHandle } from "gpui-base";
 import { agents, panes, theme, shared, exec, hc, run, props, closeOverlay } from "herdr";
-import { MODELS, TONES, toneOf, modelOf, remembered, buildMemory, gitBlock, GIT_LOOKS, systemPrompt, buildPrompt, claudeArgs, parseReply, splitChunks, typingMs } from "./chat.js";
+import { MODELS, TONES, toneOf, modelOf, remembered, buildMemory, gitBlock, GIT_LOOKS, PATCH_LOOK, codeFolders, systemPrompt, buildPrompt, claudeArgs, parseReply, splitChunks, typingMs } from "./chat.js";
 
 const MODEL_KEY = "ranch.chat.model";
 const OFF_KEY = "ranch.chat.off";
@@ -74,10 +74,10 @@ export default class RanchChat extends View {
     const run = (argv) => (machine
       ? hc(["exec", "--on", machine, "--cwd", folder, "--timeout", "12", "git", ...argv])
       : exec("git", ["-C", folder, ...argv], { timeout: 12000 }));
-    const looks = machine ? [...GIT_LOOKS, ["diff", "HEAD", "--no-color", "-U1"]] : GIT_LOOKS;
+    const looks = [...GIT_LOOKS, PATCH_LOOK];
     const results = await Promise.all(looks.map((argv) => run(argv).catch(() => null)));
     const block = gitBlock(results.slice(0, 3));
-    const patch = machine && results[3]?.code === 0 ? String(results[3].stdout).split("\n").slice(0, 150).join("\n").trim() : "";
+    const patch = results[3]?.code === 0 ? String(results[3].stdout).split("\n").slice(0, 150).join("\n").trim() : "";
     return patch ? `${block}\nCode changes:\n${patch}` : block;
   }
 
@@ -125,12 +125,12 @@ export default class RanchChat extends View {
           screen: reads[i].status === "fulfilled" && reads[i].value.code === 0 ? reads[i].value.stdout : "",
         }));
         // The code itself can be opened only on this computer.
-        const dirs = [...new Set(spots.filter((s) => s.folder && !s.machine).map((s) => s.folder))];
+        const dirs = codeFolders(spots.filter((s) => !s.machine).map((s) => s.folder));
         const looksAtCode = code && dirs.length > 0;
         this.phase = "Thinking…";
         cx2.notify();
         const system = systemPrompt(buildMemory(blocks), live.length, { code: looksAtCode, tone, instructions });
-        const r = await exec("claude", claudeArgs({ model, system, prompt: buildPrompt(before, question), code: looksAtCode, dirs }), { timeout: 300000 });
+        const r = await exec("claude", claudeArgs({ model, system, prompt: buildPrompt(before, question), code: looksAtCode, dirs }), { cwd: looksAtCode ? dirs[0] : undefined, timeout: 300000 });
         reply = parseReply(r);
       } catch (error) {
         reply = { ok: false, text: String(error).slice(0, 240) };
@@ -260,7 +260,7 @@ export default class RanchChat extends View {
         .child(div().flex_1())
         .child(h_flex().id("code-toggle").gap(5).items_center().cursor_pointer().text_size(11)
           .text_color(this.code ? t.foreground : t.dim).hover((el) => el.text_color(t.foreground))
-          .tooltip("Let the parrot read the code of agents on this computer, and their git. It never writes.")
+          .tooltip("Let the parrot read and search the code of agents on this computer. It cannot write or run anything.")
           .on_click((_e, cx2) => { this.code = !this.code; save(CODE_KEY, this.code); cx2.notify(); })
           .child(div().size(8).flex_none().rounded(4).bg(this.code ? t.accent : t.border))
           .child("Reads code")))

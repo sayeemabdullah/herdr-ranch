@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Security: Ranch Chat can no longer run anything.** In 0.6.0 to 0.7.0, with **Reads code** on, the read-only git permissions also allowed `git diff --output` (writes a file) and `git grep --open-files-in-pager` (runs a program), so text on an agent's screen could have made the parrot do either. The parrot now has no shell: it can only read and search files in your agents' folders. Please update.
+- **Secrets are held back.** `.env`, key and credential files cannot be opened and are left out of diffs, and text that looks like a key, token or password is hidden before it is sent.
+- The chat ignores your Claude Code settings and MCP servers (`--restricted`), and now collects uncommitted changes and 15 recent commits itself.
+
 ## 0.7.0
 
 - **Ranch Chat: tone and your own instructions.** A **Style** link in the panel opens five tones (Casual, Friendly, Direct, Formal, Playful) and a box for standing instructions that the parrot follows in every message. They are kept between openings.

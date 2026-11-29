@@ -246,12 +246,12 @@ Click the parrot **Chat** button in the top bar, just before the **+**, to plan 
 
 - **It talks like a person.** Plain chat, no formatting marks: short messages that arrive one after another with a "typing…" pause, and the view follows the newest message, which fades in and rises into place.
 - **It knows your living agents, automatically.** Every message reads each running agent's recent screen (the last 80 conversation lines), its space and folder, and its git: the branch, what changed and the last commits. A new agent joins by itself. Click **Knows 6 of 8 agents** to tick or untick the animals, so you can talk about one, a few or all (**All** and **None** switch everyone).
-- **It can read your code.** With **Reads code** on (the default), it can open files and search the code of agents on this computer and run read-only git (`log`, `diff`, `show`, `blame`), so it answers from what the code really says and names the file. For an agent on another machine it sees the screen, the git state and the uncommitted changes, but cannot open its files. Switch **Reads code** off and it only sees the screens and git summaries.
+- **It can read your code.** With **Reads code** on (the default), it can open files and search the code of agents on this computer, so it answers from what the code really says and names the file. It has no shell: Ranch Chat itself collects each folder's git state, last commits and uncommitted changes and sends them along. For an agent on another machine it sees the screen and that git summary, but cannot open its files. Switch **Reads code** off and it cannot open any file.
 - **Set the tone and your own instructions.** Click **Style** to pick how it talks (Casual, Friendly, Direct, Formal or Playful) and to write standing instructions, for example "answer in short sentences, always name the file, reply in Bengali". They are saved and used in every message. The parrot still never uses markdown and never changes anything, whatever the instructions say.
 - **Close it** with the **×** at the top right of the panel (or the Chat button again).
 - **Pick the model for the chat:** the small button at the top right (Fable 5.2, Opus 5.5, Sonnet 5.5 (the default) or Haiku 5.5). It is remembered.
 - **Ask anything for planning:** what everyone is working on, which agents might clash, what to do next, how to split a task. Three starter questions are one click away. The chat is kept between openings; **Clear** empties it.
-- **It only reads and talks.** Its only tools are reading files and read-only git, so it cannot change files, run commands or message your agents. Use Memory share to pass something to an agent.
+- **It only reads and talks.** Its only tools are reading and searching files inside your agents' folders (never your whole home folder), so it cannot change files, run commands or message your agents. Files that usually hold secrets (`.env`, `*.pem`, `*.key`, SSH keys and the like) are blocked, and text that looks like a key, token or password is hidden before anything is sent. That is a safety net, not a guarantee. It needs a recent Claude Code (one with `--restricted`; tested with 2.1.332). Use Memory share to pass something to an agent.
 - It needs the `claude` command (Claude Code) signed in on this computer, and each message is one `claude` call on your account. Hide the button in Ranch settings (**Chat button**).
 
 > [!WARNING]
@@ -264,7 +264,7 @@ These mods are trusted code. Before you install, know that:
 - `flock` reads each agent's screen with `hc read` (model, context, quota, cost, whether it looks stuck) every 15 seconds, runs `git diff --shortstat HEAD` (read-only) in each agent's folder on this computer, and posts warning toasts.
 - `meadows` runs `git` (`rev-parse`, `symbolic-ref`, `rev-list`) in each space's folder and watches that repo for changes, to show the branch, and runs `hc machine ls`. This is the same as herdr's own spaces list.
 - `flock` also runs `hc send` once, to the agent you chose, only when you press **Send** in the Memory share window.
-- `ranch-chat` runs `hc read` and read-only `git` (here, or through `hc exec --on` for a machine) in the folders of the agents you left ticked, and then `claude -p` with read-only tools (file reading and read-only git; none at all with **Reads code** off), only when you press **Send** in Ranch Chat. That sends what it reads to Claude.
+- `ranch-chat` runs `hc read` and read-only `git` (here, or through `hc exec --on` for a machine) in the folders of the agents you left ticked, and then `claude -p --restricted` with only file reading and searching (no tools at all with **Reads code** off), only when you press **Send** in Ranch Chat. That sends what it reads to Claude.
 - `flock-status` runs `ps`, `vm_stat`, `sysctl` and `df` (and `nproc` and `cat /proc/meminfo` on Linux) every 5 seconds for the meters.
 - `flock-toast` runs `terminal-notifier` or `osascript` (macOS) or `notify-send` (Linux) for system banners when the window is in the background, and plays the animal's sound with herdr's own `playSound`.
 - `ranch-chrome`, `ranch-tabs` and `ranch-pane` only draw: they read herdr's lists and the values the others publish.
@@ -294,7 +294,7 @@ python3 -m unittest discover -s tools
 | `mods/meadows` | spaces, the Reviewer, Servers and Worktrees sections (clone of `spaces`) |
 | `mods/flock-status`, `flock-toast` | status bar (with the Update button) and toasts |
 | `mods/ranch-chrome`, `ranch-tabs`, `ranch-pane` | sign and footer, tab bar with the ranch strip and the Chat and Files buttons, pane header |
-| `mods/ranch-chat` | Ranch Chat: the side-panel chat with a parrot that knows your living agents, their git and code (`claude -p`, read-only tools) |
+| `mods/ranch-chat` | Ranch Chat: the side-panel chat with a parrot that knows your living agents, their git and code (`claude -p`, can only read files) |
 | `mods/ranch-worktree` | the New and Open worktree dialog, in the ranch style, with Delete (a copy of herdr's `worktree`) |
 | `tools/` | the pictures, the sounds and the demo GIF, with their tests |
 | `assets/` | `demo.gif`, `memory-share.png`, `servers-worktrees.png`, `ranch-settings.png`, `ranch-chat.png`, `two-columns.png`, `worktree-dialog.png`, `toasts.png`, `update-toasts.png`, `update-button.png`, `preview-dusk.png` |

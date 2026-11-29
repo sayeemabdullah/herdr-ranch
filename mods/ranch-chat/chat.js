@@ -34,6 +34,18 @@ const NOISE = [
   /\bctx\s+\d+%|\b5h\s+\d+%|\blast \$\d/,
 ];
 
+// Things that look like keys, tokens or passwords, masked before anything is sent. A safety net, not a promise.
+const SECRETS = [
+  [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, "[hidden]"],
+  [/\b(?:sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|xox[abeoprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,})/g, "[hidden]"],
+  [/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}/g, "$1[hidden]"],
+  [/(\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:)[^\s/@]+@/gi, "$1[hidden]@"],
+  // name = value, where the name says it is secret and the value has a digit (so code like `token = getToken()` stays)
+  [/((?:api[_-]?key|secret|token|passw(?:or)?d|private[_-]?key|access[_-]?key)[A-Za-z0-9_-]*["']?\s*[:=]\s*["']?)(?=[^\s"'(),;]*\d)[^\s"'(),;]{8,}(?![^\s"',;])/gi, "$1[hidden]"],
+];
+
+export const redact = (text) => SECRETS.reduce((t, [re, to]) => t.replace(re, to), String(text ?? ""));
+
 /** The last `n` conversation lines of a screen, without the footer, at most `cap` characters (the end is kept). */
 export function screenTail(screen, n = MEMORY_LINES, cap = 6000) {
   const rows = String(screen ?? "")
@@ -55,8 +67,8 @@ export function buildMemory(blocks, cap = MEMORY_CAP) {
     .map((b) => {
       const head = `## ${b.name}${b.animal ? ` (${b.animal})` : ""} — ${[b.space, b.status].filter(Boolean).join(" · ")}`;
       const where = b.folder ? `\nFolder: ${b.folder}${b.machine ? ` (on ${b.machine}; its files cannot be opened from here)` : ""}` : "";
-      const git = b.git ? `\nGit:\n${b.git}` : "";
-      return `${head}${where}${git}\nScreen:\n${screenTail(b.screen, MEMORY_LINES, each) || "(nothing on its screen yet)"}`;
+      const git = b.git ? `\nGit:\n${redact(b.git)}` : "";
+      return `${head}${where}${git}\nScreen:\n${screenTail(redact(b.screen), MEMORY_LINES, each) || "(nothing on its screen yet)"}`;
     })
     .join("\n\n");
 }
@@ -65,8 +77,14 @@ export function buildMemory(blocks, cap = MEMORY_CAP) {
 export const GIT_LOOKS = [
   ["status", "--short", "--branch"],
   ["diff", "--stat", "HEAD"],
-  ["log", "-6", "--pretty=format:%h %ar %an: %s"],
+  ["log", "-15", "--pretty=format:%h %ar %an: %s"],
 ];
+
+// Files that usually hold secrets: never opened by the parrot and left out of the diffs it is sent.
+const SECRET_FILES = [".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa*", "id_ed25519*", ".npmrc", ".netrc", ".pypirc", "credentials*", "secrets.*"];
+
+/** The uncommitted code in one folder, one argv for `git`; no outside diff program is run. */
+export const PATCH_LOOK = ["diff", "HEAD", "--no-color", "--no-ext-diff", "--no-textconv", "-U1", "--", ".", ...SECRET_FILES.map((f) => `:(exclude,glob)**/${f}`)];
 
 /** The three git answers as a short block; empty when the folder is not a repo. */
 export function gitBlock(results) {
@@ -81,7 +99,7 @@ export function systemPrompt(memory, count, { code = false, tone = DEFAULT_TONE,
   const mine = String(instructions ?? "").trim().slice(0, INSTRUCTIONS_CAP);
   const who = count === 0
     ? "No agents are in the memory right now, so answer from the question alone."
-    : `Below is what ${count === 1 ? "one coding agent" : `${count} coding agents`} on the user's ranch is doing: its space, folder, git state and recent screen. Use it to plan, compare, spot clashes and suggest next steps. ${code ? "You can also read the code in those folders and run read-only git (log, diff, show, blame) to check before you answer; do that when the answer depends on what the code really says, and name the file." : "You cannot open files, so say so when the memory does not tell you something."}`;
+    : `Below is what ${count === 1 ? "one coding agent" : `${count} coding agents`} on the user's ranch is doing: its space, folder, git state and recent screen. Use it to plan, compare, spot clashes and suggest next steps. ${code ? "You can also read and search the code in those folders to check before you answer; do that when the answer depends on what the code really says, and name the file. You cannot run commands." : "You cannot open files, so say so when the memory does not tell you something."}`;
   return [
     "You are Ranch Chat, a parrot who works beside the user like a sharp teammate, helping them plan with their coding agents.",
     "Write the way a person writes in a chat app: plain text only. No markdown at all: no asterisks, no backticks, no headings, no tables, no bullet symbols. Say file names and commands as they are.",
@@ -135,15 +153,19 @@ export function buildPrompt(history, question, cap = HISTORY_CAP) {
   return `${lines.length ? `${lines.join("\n\n")}\n\n` : ""}User: ${question}\n\nRanch Chat:`;
 }
 
-/** Read-only tools the parrot may use when it looks at code. */
-export const READ_TOOLS = ["Read", "Grep", "Glob", "Bash(git log *)", "Bash(git diff *)", "Bash(git show *)", "Bash(git blame *)", "Bash(git status *)", "Bash(git branch *)", "Bash(git ls-files *)", "Bash(git grep *)"];
+// Folders too wide to hand over: the disk root, the folder of all users, or a whole home folder.
+const TOO_WIDE = /^(?:\/|\/(?:Users|home)(?:\/[^/]+)?|\/root)\/?$/;
 
-/** Arguments for `claude`: print mode, the chosen model, nothing saved to disk. Without `code` it has no tools at all;
- *  with it, only the read-only ones, and it may look inside `dirs`. The prompt comes first so a list option cannot swallow it. */
+/** The agents' folders the parrot may open. */
+export const codeFolders = (folders) => [...new Set(folders.filter((f) => f?.startsWith("/") && !TOO_WIDE.test(f)))];
+
+/** Arguments for `claude`: print mode, the chosen model, nothing saved to disk, no MCP servers, and (restricted mode) none
+ *  of the user's settings, so no permission rule there can widen this. Without `code` it has no tools at all; with it,
+ *  only reading and searching inside `dirs`. It never gets a shell. The prompt comes first so a list option cannot swallow it. */
 export function claudeArgs({ model, system, prompt, code = false, dirs = [] }) {
-  const base = ["-p", prompt, "--model", modelOf(model).id, "--no-session-persistence", "--append-system-prompt", system];
+  const base = ["-p", prompt, "--model", modelOf(model).id, "--no-session-persistence", "--append-system-prompt", system, "--restricted", "--strict-mcp-config"];
   if (!code) return [...base, "--tools", ""];
-  return [...base, "--tools", "Read,Grep,Glob,Bash", "--permission-mode", "dontAsk", "--allowed-tools", ...READ_TOOLS, ...dirs.flatMap((d) => ["--add-dir", d])];
+  return [...base, "--tools", "Read,Grep,Glob", "--permission-mode", "dontAsk", "--disallowed-tools", ...SECRET_FILES.map((f) => `Read(**/${f})`), ...dirs.flatMap((d) => ["--add-dir", d])];
 }
 
 /** The reply from `claude`'s output, or the reason it failed (not installed, not signed in...). */
