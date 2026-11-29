@@ -877,6 +877,7 @@ export default class Spaces extends View {
       ["board", "Ranch board", "the tree, tasks done today and spend"],
       ["chat", "Chat button", "the parrot in the top bar"],
       ["update", "Version and update button", "bottom right of the window"],
+      ["clash", "Collision warnings", "two agents changing one folder"],
     ];
     const two = (shared(LAYOUT_KEY) ?? {}).columns === 2;
     const sidePanel = (shared(LAYOUT_KEY) ?? {}).chat !== "popup";
