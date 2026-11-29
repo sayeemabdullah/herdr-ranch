@@ -5,6 +5,7 @@ import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { agents, settings, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, hc, checking, notify, exec } from "herdr";
 import { parseContext, parseModel, parseQuota, parseCost } from "./agent-stats.js";
 import { watchAgent, parseShortstat, changeSince, formatChange } from "./watch.js";
+import { changedFiles, collisions, collisionNews, collisionLine, repoName } from "./collide.js";
 import { pickContext, buildHandoff, parseLines } from "./handoff.js";
 import { castAgents } from "./casting.js";
 import { STATES, filterByState, pairUp } from "./agentview.js";
@@ -102,6 +103,8 @@ const LIFE_WORD = { alarm: "Wake up!", nap: "Napping", rest: "Resting" };
 const moodOf = (status, life) => (status === "idle" ? LIFE_WORD[life] : MOOD[status] ?? "");
 const titleCase = (s) => s[0].toUpperCase() + s.slice(1);
 const STATS_PERIOD = 15000;
+const REPO_PERIOD = 30000; // how often the agents' checkouts are looked at for warnings
+const muted = (key) => (shared("ranch.hide") ?? {})[key] === true;
 const SUMMARY_KEY = "flock.summary";
 const SOUND_KEY = "flock.sound";
 // Handoff: how many screen lines to include (a custom number from 1 to 1000 works too).
@@ -218,6 +221,7 @@ export default class Agents extends View {
     this.lastStatus = {};
     this.diff = {};
     this.summary = {};
+    this.alerts = {}; // a warning line per agent, shown on its card
     this.lastQuotaToast = 0;
     if (!this.ranch.cost) this.ranch.cost = {};
     this.query = "";
@@ -234,6 +238,74 @@ export default class Agents extends View {
     if (checking()) return;
     cx.timer.every(STATS_PERIOD, (cx) => this.readStats(cx));
     this.readStats(cx);
+    this.seenClash = new Set();
+    cx.timer.every(REPO_PERIOD, (cx) => this.readRepos(cx));
+    this.readRepos(cx);
+  }
+
+  // Looks at the checkout of every agent on this computer and warns about what could go wrong there.
+  readRepos(cx) {
+    if (this.readingRepos) return;
+    this.readingRepos = true;
+    cx.spawn(async (cx) => {
+      try {
+        const repos = await this.repoEntries();
+        const alerts = {};
+        this.checkClashes(repos, alerts);
+        if (JSON.stringify(alerts) !== JSON.stringify(this.alerts)) { this.alerts = alerts; cx.notify(); }
+      } finally {
+        this.readingRepos = false;
+      }
+    });
+  }
+
+  // One entry per local agent in a git folder: { agent, address, name, status, top, files }.
+  async repoEntries() {
+    if (muted("clash")) return [];
+    const names = shared(NAMES_KEY) ?? {};
+    const cast = shared(CAST_KEY) ?? {};
+    const snapshot = panes();
+    const looked = new Map(); // one look per folder, however many agents share it
+    const look = async (cwd) => {
+      const git = (argv) => exec("git", ["-C", cwd, ...argv], { timeout: 4000 });
+      const top = await git(["rev-parse", "--show-toplevel"]);
+      if (top.code !== 0) return null;
+      const status = await git(["status", "--porcelain", "--untracked-files=all"]);
+      return status.code === 0 ? { top: top.stdout.trim(), status: status.stdout, files: changedFiles(status.stdout) } : null;
+    };
+    const entries = await Promise.all(agents().filter((a) => !a.address.includes("/")).map(async (a) => {
+      const cwd = snapshot.find((p) => p.pane === a.pane)?.cwd;
+      if (!cwd) return null;
+      if (!looked.has(cwd)) looked.set(cwd, look(cwd).catch(() => null));
+      const repo = await looked.get(cwd);
+      const hero = cast[a.address];
+      return repo && { agent: a, address: a.address, name: names[a.address] ?? (hero ? titleCase(hero) : a.program?.name ?? a.address), status: a.status, ...repo };
+    }));
+    return entries.filter(Boolean);
+  }
+
+  checkClashes(repos, alerts) {
+    const groups = muted("clash") ? [] : collisions(repos);
+    const news = collisionNews(this.seenClash, groups);
+    this.seenClash = news.seen;
+    for (const g of groups.filter((g) => g.active)) for (const address of g.addresses) alerts[address] = collisionLine(g, address);
+    for (const g of news.fresh) {
+      const first = repos.find((r) => r.address === g.addresses[0]);
+      this.alertToast(first.agent, `${g.names.join(" and ")} share ${repoName(g.top)}`, `${g.files.length} uncommitted ${g.files.length === 1 ? "file" : "files"}. They may overwrite each other; a worktree keeps them apart.`);
+    }
+  }
+
+  // A warning toast with the animal in its worried pose; it takes you to the agent when clicked.
+  alertToast(a, title, body) {
+    const hero = (shared(CAST_KEY) ?? {})[a.address];
+    const variant = (shared(VARIANT_KEY) ?? {})[a.address];
+    notify({
+      title,
+      body,
+      level: "warning",
+      icon: hero ? `mods/flock/sprites/${variant ? `${hero}-alt` : hero}-blocked.svg` : undefined,
+      action: { name: "pane.focus", args: { pane: a.pane } },
+    });
   }
 
   readStats(cx) {
@@ -926,11 +998,12 @@ export default class Agents extends View {
       // One size for every card (the Servers cards are the same): a title line, a detail line, two thin bars under them.
       const title = hero ? names[a.address] ?? titleCase(hero) : place || session || label(a);
       const detailParts = change ? [] : [hero ? place : null, stat?.model, stat?.cost != null ? `$${stat.cost.toFixed(2)}` : null, hero ? session : place ? session : null].filter(Boolean);
-      const line2 = change ? `\u270e ${change}` : detailParts.join(" \u00b7 ");
-      const hint = [hero ? names[a.address] ?? titleCase(hero) : null, place, session, stat?.model, hasCtx ? `HP ${stat.ctx}%` : null, hasQuota ? `SP ${Math.max(0, 100 - stat.quota)}% left` : null].filter(Boolean).join(" \u00b7 ");
+      const alert = this.alerts?.[a.address] ?? null;
+      const line2 = alert ? `\u26a0 ${alert}` : change ? `\u270e ${change}` : detailParts.join(" \u00b7 ");
+      const hint = [this.alerts?.[a.address], hero ? names[a.address] ?? titleCase(hero) : null, place, session, stat?.model, hasCtx ? `HP ${stat.ctx}%` : null, hasQuota ? `SP ${Math.max(0, 100 - stat.quota)}% left` : null].filter(Boolean).join(" \u00b7 ");
       if (twoCol) {
         // Two to a row: the animal, its name and the space it is connected to (red while it needs you or its alarm rings); the pin and the state share the corner.
-        const short = a.space_name || (hero ? moodOf(a.status, life) : stat?.model ?? line2);
+        const short = alert ? `\u26a0 ${a.space_name || alert}` : a.space_name || (hero ? moodOf(a.status, life) : stat?.model ?? line2);
         return h_flex().id(`ag-${a.address}`).relative().h(CARD_HEIGHT).flex_1().min_w(0).px(6).gap(6).items_center().rounded(8).border(1)
           .border_color(a.focused ? t.input : t.border)
           .when(a.focused, (el) => el.bg(t.selected))
@@ -946,7 +1019,7 @@ export default class Agents extends View {
           .when(Boolean(sprite), (el) => el.child(div().id(`agent-sprite-${a.address}`).flex_none().w(SPRITE_SIZE).h(SPRITE_SIZE).child(sprite)))
           .child(v_flex().flex_1().min_w(0).gap(2).pb(hasCtx || hasQuota ? 5 : 0)
             .child(div().truncate().text_size(12).font_semibold().text_color(t.foreground).child(title))
-            .child(div().truncate().text_size(10.5).text_color(life === "alarm" || a.status === "blocked" ? t.blocked : t.muted).child(short || "")))
+            .child(div().truncate().text_size(10.5).text_color(alert || life === "alarm" || a.status === "blocked" ? t.blocked : t.muted).child(short || "")))
           .when(hasCtx || hasQuota, (el) => el.child(h_flex().absolute().left(SPRITE_SIZE + 14).right(8).bottom(5).gap(5)
             .when(hasCtx, (b) => b.child(this.miniBar(t, stat.ctx, stat.ctx >= CTX_DANGER ? t.blocked : stat.ctx >= CTX_WARN ? t.done : t.working)))
             .when(hasQuota, (b) => b.child(this.miniBar(t, Math.max(0, 100 - stat.quota), 100 - stat.quota <= 10 ? t.blocked : 100 - stat.quota <= 30 ? t.done : t.accent)))))
@@ -994,7 +1067,7 @@ export default class Agents extends View {
             .when(life === "alarm", (d) => d.child(alarmClock()))
             .when(kidsList.length > 0 && Boolean(hero), (d) => d.child(this.babies(variants[a.address] ? `${hero}-alt` : hero, kidsList)))
             .when(a.status === "working", (d) => d.child(workingDots(t))))
-          .when(Boolean(line2), el => el.child(div().min_w(0).truncate().text_size(11.5).text_color(change ? t.accent : idle || hero ? t.muted : t.dim).child(line2))))
+          .when(Boolean(line2), el => el.child(div().min_w(0).truncate().text_size(11.5).text_color(alert ? t.blocked : change ? t.accent : idle || hero ? t.muted : t.dim).child(line2))))
         // HP (context used) and SP (5-hour quota left): two thin bars along the bottom, hover for the numbers.
         .when(hasCtx || hasQuota, el => el.child(h_flex().absolute().left(SPRITE_SIZE + 20).right(10).bottom(5).gap(6)
           .when(hasCtx, (b) => b.child(this.miniBar(t, stat.ctx, stat.ctx >= CTX_DANGER ? t.blocked : stat.ctx >= CTX_WARN ? t.done : t.working)))
