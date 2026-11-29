@@ -6,6 +6,7 @@ import { agents, settings, terminals, panes, focused, spaces, run, theme, shared
 import { parseContext, parseModel, parseQuota, parseCost } from "./agent-stats.js";
 import { watchAgent, parseShortstat, changeSince, formatChange } from "./watch.js";
 import { findSecrets, secretsInDiff, secretFilesToCommit, secretNews } from "./secrets.js";
+import { onMainBranch, branchNews } from "./branch.js";
 import { changedFiles, collisions, collisionNews, collisionLine, repoName } from "./collide.js";
 import { pickContext, buildHandoff, parseLines } from "./handoff.js";
 import { castAgents } from "./casting.js";
@@ -238,6 +239,7 @@ export default class Agents extends View {
     this.stats = {};
     if (checking()) return;
     this.seenClash = new Set();
+    this.seenBranch = new Set();
     this.seenSecrets = new Set();
     this.screenSecrets = {};
     cx.timer.every(REPO_PERIOD, (cx) => this.readRepos(cx));
@@ -255,6 +257,7 @@ export default class Agents extends View {
         const repos = await this.repoEntries();
         const alerts = {};
         this.checkClashes(repos, alerts);
+        this.checkBranches(repos, alerts);
         this.checkSecrets(repos, alerts); // last, so it wins the card's line
         if (JSON.stringify(alerts) !== JSON.stringify(this.alerts)) { this.alerts = alerts; cx.notify(); }
       } finally {
@@ -265,7 +268,7 @@ export default class Agents extends View {
 
   // One entry per local agent in a git folder: { agent, address, name, status, top, files, status text, secrets }.
   async repoEntries() {
-    if (muted("clash") && muted("secrets")) return [];
+    if (muted("clash") && muted("secrets") && muted("branch")) return [];
     const names = shared(NAMES_KEY) ?? {};
     const cast = shared(CAST_KEY) ?? {};
     const snapshot = panes();
@@ -285,7 +288,12 @@ export default class Agents extends View {
           ...secretFilesToCommit(status.stdout).map((file) => ({ where: file, kind: "secret file", id: file })),
         ].map((f) => ({ ...f, where: `${top.stdout.trim()}/${f.where}`, file: f.where }));
       }
-      return { top: top.stdout.trim(), status: status.stdout, files, secrets };
+      // The branch checked out here ("HEAD" when detached), and the one the remote calls its default.
+      const head = await git(["symbolic-ref", "--quiet", "--short", "HEAD"]);
+      const origin = await git(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]);
+      const branch = head.code === 0 ? head.stdout.trim() : "";
+      const defaultBranch = origin.code === 0 ? origin.stdout.trim().replace(/^origin\//, "") : "";
+      return { top: top.stdout.trim(), status: status.stdout, files, secrets, branch, defaultBranch };
     };
     const entries = await Promise.all(agents().filter((a) => !a.address.includes("/")).map(async (a) => {
       const cwd = snapshot.find((p) => p.pane === a.pane)?.cwd;
@@ -307,6 +315,15 @@ export default class Agents extends View {
       const first = repos.find((r) => r.address === g.addresses[0]);
       this.alertToast(first.agent, `${g.names.join(" and ")} share ${repoName(g.top)}`, `${g.files.length} uncommitted ${g.files.length === 1 ? "file" : "files"}. They may overwrite each other; a worktree keeps them apart.`);
     }
+  }
+
+  // Agents changing files directly on the main branch.
+  checkBranches(repos, alerts) {
+    const found = muted("branch") ? [] : onMainBranch(repos);
+    const news = branchNews(this.seenBranch, found);
+    this.seenBranch = news.seen;
+    for (const r of found.filter((r) => r.active)) alerts[r.address] = `Changing ${r.branch} directly`;
+    for (const r of news.fresh) this.alertToast(r.agent, `${r.name} is changing ${r.branch} directly`, `${repoName(r.top)} has uncommitted changes there. Ask for a branch first.`);
   }
 
   // Keys and passwords on any agent's screen, and in the uncommitted changes of the ones on this computer.

@@ -168,7 +168,7 @@ def update_pill(pen, x1, y, text="Update to v0.3.0"):
 
 def settings_picture(path, theme="dark", s=2):
     """The "Ranch settings" popup."""
-    w, h = 280, 548
+    w, h = 280, 592
     pop = (92, 27, 80) if theme == "dark" else (222, 232, 200)
     img = Image.new("RGB", (round(w * s), round(h * s)), pop)
     pen = Pen(img, s, theme)
@@ -180,7 +180,8 @@ def settings_picture(path, theme="dark", s=2):
             ("Worktrees", "each repo's worktrees", False), ("Ranch board", "the tree, tasks done today and spend", True), ("Chat button", "the parrot in the top bar", True),
             ("Version and update button", "bottom right of the window", True),
             ("Collision warnings", "two agents changing one folder", True),
-            ("Secret watch", "keys on screens and in changes", True)]
+            ("Secret watch", "keys on screens and in changes", True),
+            ("Wrong branch warning", "changes made on main or master", True)]
     y = 62
     for label, note, on in rows:
         pen.box(18, y + 12, 34, y + 28, 4, fill=c["gold"] if on else None, outline=c["gold"] if on else c["border"])
