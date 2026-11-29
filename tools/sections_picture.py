@@ -203,7 +203,7 @@ def settings_picture(path, theme="dark", s=2):
 
 
 def chat_picture(path, theme="dark", s=2):
-    """Ranch Chat as the right side panel (368 wide): plain chat bubbles, the parrot's picture, the small model button."""
+    """Ranch Chat as the right side panel (368 wide): plain chat bubbles, the parrot's picture, the one-tap questions."""
     w, h = 368, 560
     pop = (74, 18, 64) if theme == "dark" else (232, 240, 214)
     img = Image.new("RGB", (round(w * s), round(h * s)), pop)
@@ -242,8 +242,14 @@ def chat_picture(path, theme="dark", s=2):
         for k, line in enumerate(lines):
             pen.text(55, y + 7 + k * 17, line, 12.5, c["fg"])
         y += hgt + 8
-    pen.box(44, y, 44 + 58, y + 28, 12, fill=bub)
-    pen.text(55, y + 6, "typing\u2026", 12, c["dim"])
+    pen.text(44, y - 4, "Copy", 11, c["dim"])
+    chips = h - 86
+    x = 12
+    for label in ["Who needs me?", "Any clashes?", "What next?"]:
+        cw = pen.d.textlength(label, font=font(11.5 * s)) / s + 18
+        pen.box(x, chips, x + cw, chips + 24, 12, outline=c["border"])
+        pen.text(x + 9, chips + 5, label, 11.5, c["muted"])
+        x += cw + 5
     pen.box(12, h - 52, w - 76, h - 16, 18, outline=c["gold"], fill=bub)
     pen.text(26, h - 42, "Message the parrot\u2026", 12.5, c["dim"])
     pen.box(w - 68, h - 52, w - 12, h - 16, 18, fill=c["gold"])

@@ -7,7 +7,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, ScrollHandle } from "gpui-base";
 import { agents, panes, theme, shared, exec, hc, run, props, closeOverlay } from "herdr";
-import { MODELS, TONES, toneOf, modelOf, remembered, buildMemory, gitBlock, GIT_LOOKS, PATCH_LOOK, codeFolders, systemPrompt, buildPrompt, claudeArgs, parseReply, splitChunks, typingMs } from "./chat.js";
+import { MODELS, TONES, toneOf, modelOf, remembered, buildMemory, gitBlock, GIT_LOOKS, PATCH_LOOK, codeFolders, systemPrompt, buildPrompt, claudeArgs, parseReply, splitChunks, typingMs, namedAgents, QUICK } from "./chat.js";
 
 const MODEL_KEY = "ranch.chat.model";
 const OFF_KEY = "ranch.chat.off";
@@ -16,7 +16,6 @@ const CODE_KEY = "ranch.chat.code";
 const TONE_KEY = "ranch.chat.tone";
 const INSTRUCTIONS_KEY = "ranch.chat.instructions";
 const KEEP = 40; // messages kept between openings
-const SUGGESTIONS = ["What is everyone working on?", "Which of my agents might clash?", "What should I do next?"];
 const titleCase = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
 const load = (key, fallback) => {
   try { return JSON.parse(localStorage.getItem(key) ?? "null") ?? fallback; } catch { return fallback; }
@@ -37,6 +36,8 @@ export default class RanchChat extends View {
     this.busy = false; // a question is out
     this.phase = "";
     this.typing = false; // the reply is arriving, message by message
+    this.turn = 0; // which question is out: Stop moves on, so a late answer is dropped
+    this.copied = null; // the reply whose Copy was just pressed
     this.openModel = false;
     this.openMem = false;
     this.openStyle = false;
@@ -82,13 +83,14 @@ export default class RanchChat extends View {
   }
 
   // Reads every remembered agent now, asks the model, and brings the answer in a message at a time.
-  ask(cx, text) {
+  ask(cx, text, shownAs) {
     const question = (text ?? this.input.value()).trim();
     if (!question || this.busy || this.typing) return;
     this.input.set_value?.("");
     this.openModel = false;
     const before = this.log;
-    this.log = [...before, { role: "user", text: question }];
+    this.log = [...before, { role: "user", text: shownAs ?? question, ask: question }];
+    const turn = ++this.turn;
     this.busy = true;
     this.phase = "Looking at your agents…";
     this.follow = true;
@@ -106,16 +108,23 @@ export default class RanchChat extends View {
         count = live.length;
         const names = shared("flock.names") ?? {};
         const cast = shared("flock.cast") ?? {};
+        const called = live.map((a) => names[a.address] ?? a.program?.name ?? a.address);
+        // Naming agents reads only those, which is quicker; the others stay in the memory as one line each.
+        const named = namedAgents(question, called);
+        const wanted = live.map((_, i) => !named.length || named.includes(i));
         const spots = live.map((a) => this.where(a));
         const seen = new Map(); // one git read per folder, however many agents share it
-        const gits = await Promise.all(spots.map((s) => {
+        const gitting = Promise.all(spots.map((s, i) => {
+          if (!wanted[i]) return "";
           const key = `${s.machine}|${s.folder}`;
           if (!seen.has(key)) seen.set(key, this.gitFor(s).catch(() => ""));
           return seen.get(key);
         }));
-        const reads = await Promise.allSettled(live.map((a) => hc(["read", a.address])));
+        const reading = Promise.allSettled(live.map((a, i) => (wanted[i] ? hc(["read", a.address]) : Promise.reject(new Error("not wanted")))));
+        const [gits, reads] = await Promise.all([gitting, reading]);
         const blocks = live.map((a, i) => ({
-          name: names[a.address] ?? a.program?.name ?? a.address,
+          name: called[i],
+          brief: !wanted[i],
           animal: cast[a.address] ?? null,
           space: a.space_name ?? "",
           status: a.status,
@@ -125,7 +134,8 @@ export default class RanchChat extends View {
           screen: reads[i].status === "fulfilled" && reads[i].value.code === 0 ? reads[i].value.stdout : "",
         }));
         // The code itself can be opened only on this computer.
-        const dirs = codeFolders(spots.filter((s) => !s.machine).map((s) => s.folder));
+        const dirs = codeFolders(spots.filter((s, i) => wanted[i] && !s.machine).map((s) => s.folder));
+        if (turn !== this.turn) return; // stopped while reading: do not ask
         const looksAtCode = code && dirs.length > 0;
         this.phase = "Thinking…";
         cx2.notify();
@@ -135,6 +145,7 @@ export default class RanchChat extends View {
       } catch (error) {
         reply = { ok: false, text: String(error).slice(0, 240) };
       }
+      if (turn !== this.turn) return;
       this.busy = false;
       this.phase = "";
       const entry = reply.ok
@@ -145,6 +156,38 @@ export default class RanchChat extends View {
       cx2.notify();
       this.reveal(cx2, entry);
     });
+  }
+
+  // Gives up on the question that is out, or shows the rest of the reply at once.
+  stop(cx) {
+    if (this.busy) {
+      this.turn += 1;
+      this.busy = false;
+      this.phase = "";
+      this.log = [...this.log, { role: "parrot", chunks: ["Stopped."], shown: 1, error: true, stopped: true }];
+      save(LOG_KEY, this.log.slice(-KEEP));
+    } else {
+      this.log.forEach((m) => { if (m.chunks) m.shown = m.chunks.length; });
+      this.typing = false;
+    }
+    this.follow = true;
+    cx.notify();
+  }
+
+  // Asks the last question again, in place of the answer that failed.
+  retry(cx) {
+    const at = this.log.findLastIndex((m) => m.role === "user");
+    if (at < 0 || this.busy || this.typing) return;
+    const last = this.log[at];
+    this.log = this.log.slice(0, at);
+    this.ask(cx, last.ask ?? last.text, last.text);
+  }
+
+  copy(cx, i) {
+    const m = this.log[i];
+    cx.write_to_clipboard((m.chunks ?? [m.text]).join("\n\n"));
+    this.copied = i;
+    cx.notify();
   }
 
   // A person's pace: a pause for typing, then a message, then the next.
@@ -186,6 +229,15 @@ export default class RanchChat extends View {
     return div().id(id).text_size(11).text_color(t.dim).cursor_pointer().hover((el) => el.text_color(t.foreground)).on_click(action).child(label);
   }
 
+  // Under the last message of a reply: Copy it, or Try again when it failed.
+  actions(t, m, n) {
+    const done = m.kind === "parrot" && m.k === (m.entry.chunks ?? [m.text]).length - 1;
+    if (!done) return null;
+    const last = m.i === this.log.length - 1;
+    if (m.error) return last ? this.link(t, `retry-${n}`, "Try again", (_e, cx2) => this.retry(cx2)) : null;
+    return this.link(t, `copy-${n}`, this.copied === m.i ? "Copied" : "Copy", (_e, cx2) => this.copy(cx2, m.i));
+  }
+
   row(t, m, n) {
     const mine = m.kind === "me";
     const lines = String(m.text).split("\n");
@@ -199,9 +251,11 @@ export default class RanchChat extends View {
     const wrap = (el) => el.relative().w_full().opacity(here ? 1 : 0).top(here ? 0 : 12)
       .transition("opacity", { duration: 280, easing: "ease-out" }).transition("top", { duration: 280, easing: "ease-out" });
     if (mine) return wrap(h_flex().id(`row-${n}`).justify_end()).child(bubble);
-    return wrap(h_flex().id(`row-${n}`).gap(7).items_end())
+    const line = h_flex().w_full().gap(7).items_end()
       .child(m.first ? sprite("parrot-idle", 24) : div().w(24).flex_none())
       .child(bubble);
+    const under = this.actions(t, m, n);
+    return wrap(v_flex().id(`row-${n}`).gap(3)).child(line).when(Boolean(under), (el) => el.child(h_flex().pl(31).child(under)));
   }
 
   render(cx) {
@@ -281,17 +335,19 @@ export default class RanchChat extends View {
       .child(div().h(1).w_full().flex_none().bg(t.border))
       .child(v_flex().id("chat-log").flex_1().min_h(0).gap(6).py(4).overflow_y_scrollbar().track_scroll(this.scroll)
         .when(this.log.length === 0, (el) => el.child(v_flex().gap(8).py(6)
-          .child(div().text_size(12).text_color(t.dim).child("Ask me anything about your agents. I look at what they are doing, their git and their code, fresh each time. I only read; I never change anything."))
-          .children(SUGGESTIONS.map((s, i) => div().id(`suggest-${i}`).px(10).py(6).rounded(14).border(1).border_color(t.border).text_size(12).text_color(t.muted)
-            .cursor_pointer().hover((e) => e.bg(t.hover)).on_click((_e, cx2) => this.ask(cx2, s)).child(s)))))
+          .child(div().text_size(12).text_color(t.dim).child("Ask me anything about your agents. I look at what they are doing, their git and their code, fresh each time. I only read; I never change anything."))))
         .children(rows.map((m, n) => this.row(t, m, n)))
         .when(waiting, (el) => el.child(h_flex().id("typing").w_full().gap(7).items_end()
           .child(rows.at(-1)?.kind === "parrot" ? div().w(24).flex_none() : sprite("parrot-idle", 24))
           .child(div().id("typing-bubble").px(11).py(7).rounded(12).bg(t.background).text_size(12).text_color(t.dim).loop("opacity", { from: 0.45, to: 1, period: 900 }).child(this.busy ? this.phase : "typing…")))))
+      .child(h_flex().gap(5).flex_wrap().flex_none()
+        .children(QUICK.map((q, i) => div().id(`quick-${i}`).px(9).h(24).flex().items_center().flex_none().rounded(12).border(1).border_color(t.border).text_size(11.5)
+          .text_color(waiting ? t.dim : t.muted).cursor_pointer().hover((e) => e.bg(t.hover)).tooltip(q.ask)
+          .on_click((_e, cx2) => this.ask(cx2, q.ask, q.label)).child(q.label))))
       .child(h_flex().gap(8).items_center()
         .child(Input.new(this.input).flex_1().h(36).px(10).rounded(18).border(1).border_color(t.accent).bg(t.background).text_size(12.5).text_color(t.foreground))
         .child(div().id("chat-send").px(14).h(36).flex().items_center().rounded(18).flex_none().font_semibold().text_size(12.5)
-          .bg(waiting ? t.background : t.solid ?? t.accent).text_color(waiting ? t.dim : t.solid_foreground ?? t.background)
-          .cursor_pointer().on_click((_e, cx2) => this.ask(cx2)).child("Send")));
+          .bg(waiting ? t.background : t.solid ?? t.accent).text_color(waiting ? t.foreground : t.solid_foreground ?? t.background)
+          .cursor_pointer().on_click((_e, cx2) => (waiting ? this.stop(cx2) : this.ask(cx2))).child(waiting ? "Stop" : "Send")));
   }
 }

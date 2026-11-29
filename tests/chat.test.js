@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { MODELS, DEFAULT_MODEL, modelOf, screenTail, remembered, buildMemory, systemPrompt, buildPrompt, claudeArgs, parseReply, plainChat, splitChunks, typingMs, gitBlock, GIT_LOOKS, TONES, toneOf, DEFAULT_TONE, INSTRUCTIONS_CAP, redact, codeFolders, PATCH_LOOK } from "../mods/ranch-chat/chat.js";
+import { MODELS, DEFAULT_MODEL, modelOf, screenTail, remembered, buildMemory, systemPrompt, buildPrompt, claudeArgs, parseReply, plainChat, splitChunks, typingMs, gitBlock, GIT_LOOKS, TONES, toneOf, DEFAULT_TONE, INSTRUCTIONS_CAP, redact, codeFolders, PATCH_LOOK, namedAgents, QUICK } from "../mods/ranch-chat/chat.js";
 
 test("an unknown model falls back to the default", () => {
   assert.equal(modelOf("nope").id, DEFAULT_MODEL);
@@ -161,4 +161,22 @@ test("parseReply returns the text, or the last line of the failure", () => {
   assert.equal(parseReply({ code: 1, stdout: "", stderr: "x\nPlease run /login" }).text, "Please run /login");
   assert.match(parseReply({ code: 127, stdout: "", stderr: "claude: command not found" }).text, /was not found/);
   assert.equal(parseReply({ code: 0, stdout: "  ", stderr: "" }).ok, false);
+});
+
+test("namedAgents picks the agents the question names, whole words only", () => {
+  const names = ["Basil", "Pickle", "Mo", "C++"];
+  assert.deepEqual(namedAgents("what is basil doing, and Pickle?", names), [0, 1]);
+  assert.deepEqual(namedAgents("show me more", names), []);
+  assert.deepEqual(namedAgents("who needs me?", names), []);
+  assert.deepEqual(namedAgents("ask C++ about it", names), [3]);
+});
+
+test("buildMemory keeps agents that were not read to one line", () => {
+  const text = buildMemory([{ name: "Basil", space: "s", status: "idle", screen: "x" }, { name: "Mo", space: "s", status: "working", brief: true, screen: "y" }]);
+  assert.match(text, /## Mo — s · working\n\(not read for this question\)$/);
+});
+
+test("the one-tap questions", () => {
+  assert.deepEqual(QUICK.map((q) => q.label), ["Who needs me?", "Any clashes?", "What next?"]);
+  assert.ok(QUICK.every((q) => q.ask.length > q.label.length));
 });

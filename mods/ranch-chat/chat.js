@@ -59,6 +59,22 @@ export function screenTail(screen, n = MEMORY_LINES, cap = 6000) {
 /** Everyone alive except the ones switched off: a new agent is in the memory without anyone adding it. */
 export const remembered = (live, off) => live.filter((a) => !(off ?? []).includes(a.address));
 
+/** The one-tap questions above the message box. */
+export const QUICK = [
+  { label: "Who needs me?", ask: "Who needs me right now? Say what each of them is waiting for." },
+  { label: "Any clashes?", ask: "Might any of my agents clash, for example by changing the same files or branch?" },
+  { label: "What next?", ask: "What should I do next?" },
+];
+
+/** The positions of the agents a question names (whole words, any case); empty when it names nobody. */
+export function namedAgents(question, names) {
+  const text = String(question ?? "");
+  return names.flatMap((name, i) => {
+    const word = String(name ?? "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return word && new RegExp(`(?<![\\p{L}\\p{N}])${word}(?![\\p{L}\\p{N}])`, "iu").test(text) ? [i] : [];
+  });
+}
+
 /** The memory text: one block per agent (name, space, folder, state, git, recent screen), the whole kept under MEMORY_CAP. */
 export function buildMemory(blocks, cap = MEMORY_CAP) {
   if (!blocks.length) return "";
@@ -66,6 +82,7 @@ export function buildMemory(blocks, cap = MEMORY_CAP) {
   return blocks
     .map((b) => {
       const head = `## ${b.name}${b.animal ? ` (${b.animal})` : ""} — ${[b.space, b.status].filter(Boolean).join(" · ")}`;
+      if (b.brief) return `${head}\n(not read for this question)`;
       const where = b.folder ? `\nFolder: ${b.folder}${b.machine ? ` (on ${b.machine}; its files cannot be opened from here)` : ""}` : "";
       const git = b.git ? `\nGit:\n${redact(b.git)}` : "";
       return `${head}${where}${git}\nScreen:\n${screenTail(redact(b.screen), MEMORY_LINES, each) || "(nothing on its screen yet)"}`;
