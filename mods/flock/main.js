@@ -5,6 +5,7 @@ import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { agents, settings, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, hc, checking, notify, exec } from "herdr";
 import { parseContext, parseModel, parseQuota, parseCost } from "./agent-stats.js";
 import { watchAgent, parseShortstat, changeSince, formatChange } from "./watch.js";
+import { findSecrets, secretsInDiff, secretFilesToCommit, secretNews } from "./secrets.js";
 import { changedFiles, collisions, collisionNews, collisionLine, repoName } from "./collide.js";
 import { pickContext, buildHandoff, parseLines } from "./handoff.js";
 import { castAgents } from "./casting.js";
@@ -236,11 +237,13 @@ export default class Agents extends View {
     // Each agent's model and context use, read off its screen: { model, ctx }.
     this.stats = {};
     if (checking()) return;
-    cx.timer.every(STATS_PERIOD, (cx) => this.readStats(cx));
-    this.readStats(cx);
     this.seenClash = new Set();
+    this.seenSecrets = new Set();
+    this.screenSecrets = {};
     cx.timer.every(REPO_PERIOD, (cx) => this.readRepos(cx));
     this.readRepos(cx);
+    cx.timer.every(STATS_PERIOD, (cx) => this.readStats(cx));
+    this.readStats(cx);
   }
 
   // Looks at the checkout of every agent on this computer and warns about what could go wrong there.
@@ -252,6 +255,7 @@ export default class Agents extends View {
         const repos = await this.repoEntries();
         const alerts = {};
         this.checkClashes(repos, alerts);
+        this.checkSecrets(repos, alerts); // last, so it wins the card's line
         if (JSON.stringify(alerts) !== JSON.stringify(this.alerts)) { this.alerts = alerts; cx.notify(); }
       } finally {
         this.readingRepos = false;
@@ -259,9 +263,9 @@ export default class Agents extends View {
     });
   }
 
-  // One entry per local agent in a git folder: { agent, address, name, status, top, files }.
+  // One entry per local agent in a git folder: { agent, address, name, status, top, files, status text, secrets }.
   async repoEntries() {
-    if (muted("clash")) return [];
+    if (muted("clash") && muted("secrets")) return [];
     const names = shared(NAMES_KEY) ?? {};
     const cast = shared(CAST_KEY) ?? {};
     const snapshot = panes();
@@ -271,7 +275,17 @@ export default class Agents extends View {
       const top = await git(["rev-parse", "--show-toplevel"]);
       if (top.code !== 0) return null;
       const status = await git(["status", "--porcelain", "--untracked-files=all"]);
-      return status.code === 0 ? { top: top.stdout.trim(), status: status.stdout, files: changedFiles(status.stdout) } : null;
+      if (status.code !== 0) return null;
+      const files = changedFiles(status.stdout);
+      let secrets = [];
+      if (files.length && !muted("secrets")) {
+        const diff = await git(["diff", "HEAD", "-U0", "--no-color", "--no-ext-diff", "--no-textconv"]);
+        secrets = [
+          ...(diff.code === 0 ? secretsInDiff(diff.stdout).map((f) => ({ where: f.file, kind: f.kind, id: f.id })) : []),
+          ...secretFilesToCommit(status.stdout).map((file) => ({ where: file, kind: "secret file", id: file })),
+        ].map((f) => ({ ...f, where: `${top.stdout.trim()}/${f.where}`, file: f.where }));
+      }
+      return { top: top.stdout.trim(), status: status.stdout, files, secrets };
     };
     const entries = await Promise.all(agents().filter((a) => !a.address.includes("/")).map(async (a) => {
       const cwd = snapshot.find((p) => p.pane === a.pane)?.cwd;
@@ -279,7 +293,7 @@ export default class Agents extends View {
       if (!looked.has(cwd)) looked.set(cwd, look(cwd).catch(() => null));
       const repo = await looked.get(cwd);
       const hero = cast[a.address];
-      return repo && { agent: a, address: a.address, name: names[a.address] ?? (hero ? titleCase(hero) : a.program?.name ?? a.address), status: a.status, ...repo };
+      return repo && { ...repo, agent: a, address: a.address, name: names[a.address] ?? (hero ? titleCase(hero) : a.program?.name ?? a.address), status: a.status };
     }));
     return entries.filter(Boolean);
   }
@@ -292,6 +306,30 @@ export default class Agents extends View {
     for (const g of news.fresh) {
       const first = repos.find((r) => r.address === g.addresses[0]);
       this.alertToast(first.agent, `${g.names.join(" and ")} share ${repoName(g.top)}`, `${g.files.length} uncommitted ${g.files.length === 1 ? "file" : "files"}. They may overwrite each other; a worktree keeps them apart.`);
+    }
+  }
+
+  // Keys and passwords on any agent's screen, and in the uncommitted changes of the ones on this computer.
+  checkSecrets(repos, alerts) {
+    const off = muted("secrets");
+    const findings = [];
+    for (const a of off ? [] : agents()) {
+      for (const f of this.screenSecrets[a.address] ?? []) findings.push({ ...f, where: `screen:${a.address}`, agent: a });
+    }
+    for (const r of off ? [] : repos) for (const f of r.secrets) findings.push({ ...f, agent: r.agent });
+    for (const f of findings) alerts[f.agent.address] = f.file ? `Secret in ${f.file}` : `${f.kind} on screen`;
+    const news = secretNews(this.seenSecrets, findings);
+    this.seenSecrets = news.seen;
+    const told = new Set(); // agents sharing a folder get one toast between them
+    for (const f of news.fresh) {
+      const key = `${f.where}|${f.id}`;
+      if (told.has(key)) continue;
+      told.add(key);
+      const hero = (shared(CAST_KEY) ?? {})[f.agent.address];
+      const name = (shared(NAMES_KEY) ?? {})[f.agent.address] ?? (hero ? titleCase(hero) : "An agent");
+      if (!f.file) this.alertToast(f.agent, `${name}: ${f.kind} on screen`, "If it is real, treat it as exposed and replace it.");
+      else if (f.kind === "secret file") this.alertToast(f.agent, `${name}: ${f.file} would be committed`, "Git is not ignoring it. Add it to .gitignore.");
+      else this.alertToast(f.agent, `${name}: ${f.kind} in ${f.file}`, "Not committed yet. Take it out first.");
     }
   }
 
@@ -328,6 +366,7 @@ export default class Agents extends View {
         }
         // The start banner scrolls away: keep the model once seen.
         const out = r.value.stdout;
+        if (this.screenSecrets) this.screenSecrets[address] = findSecrets(out);
         const ctx = parseContext(out), quota = parseQuota(out), cost = parseCost(out);
         next[address] = { model: parseModel(out) ?? before?.model ?? null, ctx, quota, cost };
         // Warnings: context nearly full, quota nearly out, or working without the screen moving.
