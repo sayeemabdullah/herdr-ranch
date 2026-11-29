@@ -243,10 +243,12 @@ def chat_picture(path, theme="dark", s=2):
             pen.text(55, y + 7 + k * 17, line, 12.5, c["fg"])
         y += hgt + 8
     pen.text(44, y - 4, "Copy", 11, c["dim"])
-    chips = h - 86
+    chips = h - 116  # two rows, as they wrap in the window
     x = 12
-    for label in ["Who needs me?", "Any clashes?", "What next?"]:
+    for label in ["Who needs me?", "Any clashes?", "What next?", "Standup"]:
         cw = pen.d.textlength(label, font=font(11.5 * s)) / s + 18
+        if x + cw > w - 12:
+            x, chips = 12, chips + 29
         pen.box(x, chips, x + cw, chips + 24, 12, outline=c["border"])
         pen.text(x + 9, chips + 5, label, 11.5, c["muted"])
         x += cw + 5

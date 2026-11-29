@@ -7,7 +7,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, ScrollHandle } from "gpui-base";
 import { agents, panes, theme, shared, exec, hc, run, props, closeOverlay } from "herdr";
-import { MODELS, TONES, toneOf, modelOf, remembered, buildMemory, gitBlock, GIT_LOOKS, PATCH_LOOK, codeFolders, systemPrompt, buildPrompt, claudeArgs, parseReply, splitChunks, typingMs, namedAgents, QUICK } from "./chat.js";
+import { MODELS, TONES, toneOf, modelOf, remembered, buildMemory, gitBlock, GIT_LOOKS, PATCH_LOOK, codeFolders, systemPrompt, buildPrompt, claudeArgs, parseReply, splitChunks, plainChat, typingMs, namedAgents, QUICK, STANDUP, todayLook } from "./chat.js";
 
 const MODEL_KEY = "ranch.chat.model";
 const OFF_KEY = "ranch.chat.off";
@@ -82,6 +82,17 @@ export default class RanchChat extends View {
     return patch ? `${block}\nCode changes:\n${patch}` : block;
   }
 
+  // What the user committed in a folder today, for the standup; "" when there is nothing or no repo.
+  async todayFor({ folder, machine }) {
+    if (!folder) return "";
+    const run = (argv) => (machine
+      ? hc(["exec", "--on", machine, "--cwd", folder, "--timeout", "12", "git", ...argv])
+      : exec("git", ["-C", folder, ...argv], { timeout: 12000 }));
+    const email = await run(["config", "user.email"]);
+    const log = await run(todayLook(email.code === 0 ? email.stdout.trim() : ""));
+    return log.code === 0 ? log.stdout.trim().split("\n").slice(0, 30).join("\n") : "";
+  }
+
   // Reads every remembered agent now, asks the model, and brings the answer in a message at a time.
   ask(cx, text, shownAs) {
     const question = (text ?? this.input.value()).trim();
@@ -121,7 +132,13 @@ export default class RanchChat extends View {
           return seen.get(key);
         }));
         const reading = Promise.allSettled(live.map((a, i) => (wanted[i] ? hc(["read", a.address]) : Promise.reject(new Error("not wanted")))));
-        const [gits, reads] = await Promise.all([gitting, reading]);
+        const standup = question === STANDUP;
+        const dayDone = Promise.all(spots.map((s, i) => {
+          // Once per folder, so a shared folder's commits are not counted twice.
+          const first = spots.findIndex((o) => o.folder === s.folder && o.machine === s.machine) === i;
+          return standup && first ? this.todayFor(s).catch(() => "") : "";
+        }));
+        const [gits, reads, today] = await Promise.all([gitting, reading, dayDone]);
         const blocks = live.map((a, i) => ({
           name: called[i],
           brief: !wanted[i],
@@ -131,6 +148,7 @@ export default class RanchChat extends View {
           folder: spots[i].folder,
           machine: spots[i].machine,
           git: gits[i],
+          today: today[i],
           screen: reads[i].status === "fulfilled" && reads[i].value.code === 0 ? reads[i].value.stdout : "",
         }));
         // The code itself can be opened only on this computer.
@@ -139,8 +157,8 @@ export default class RanchChat extends View {
         const looksAtCode = code && dirs.length > 0;
         this.phase = "Thinking…";
         cx2.notify();
-        const system = systemPrompt(buildMemory(blocks), live.length, { code: looksAtCode, tone, instructions });
-        const r = await exec("claude", claudeArgs({ model, system, prompt: buildPrompt(before, question), code: looksAtCode, dirs }), { cwd: looksAtCode ? dirs[0] : undefined, timeout: 300000 });
+        const system = systemPrompt(buildMemory(blocks), live.length, { code: looksAtCode, tone, instructions, standup });
+        const r = await exec("claude", claudeArgs({ model, system, prompt: buildPrompt(standup ? [] : before, question), code: looksAtCode, dirs }), { cwd: looksAtCode ? dirs[0] : undefined, timeout: 300000 });
         reply = parseReply(r);
       } catch (error) {
         reply = { ok: false, text: String(error).slice(0, 240) };
@@ -148,8 +166,9 @@ export default class RanchChat extends View {
       if (turn !== this.turn) return;
       this.busy = false;
       this.phase = "";
+      // A standup stays one message, so Copy takes the whole note.
       const entry = reply.ok
-        ? { role: "parrot", chunks: splitChunks(reply.text), shown: 0, model, count }
+        ? { role: "parrot", chunks: question === STANDUP ? [plainChat(reply.text)] : splitChunks(reply.text), shown: 0, model, count }
         : { role: "parrot", chunks: [reply.text], shown: 1, error: true, model, count };
       this.log = [...this.log, entry];
       save(LOG_KEY, this.log.slice(-KEEP).map((m) => (m.chunks ? { ...m, shown: undefined } : m)));
