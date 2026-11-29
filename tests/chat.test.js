@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { MODELS, DEFAULT_MODEL, modelOf, screenTail, remembered, buildMemory, systemPrompt, buildPrompt, claudeArgs, parseReply, plainChat, splitChunks, typingMs, gitBlock, GIT_LOOKS, TONES, toneOf, DEFAULT_TONE, INSTRUCTIONS_CAP, redact, codeFolders, PATCH_LOOK, namedAgents, QUICK } from "../mods/ranch-chat/chat.js";
+import { MODELS, DEFAULT_MODEL, modelOf, screenTail, remembered, buildMemory, systemPrompt, buildPrompt, claudeArgs, parseReply, plainChat, splitChunks, typingMs, gitBlock, GIT_LOOKS, TONES, toneOf, DEFAULT_TONE, INSTRUCTIONS_CAP, redact, codeFolders, PATCH_LOOK, namedAgents, QUICK, STANDUP, todayLook } from "../mods/ranch-chat/chat.js";
 
 test("an unknown model falls back to the default", () => {
   assert.equal(modelOf("nope").id, DEFAULT_MODEL);
@@ -177,6 +177,19 @@ test("buildMemory keeps agents that were not read to one line", () => {
 });
 
 test("the one-tap questions", () => {
-  assert.deepEqual(QUICK.map((q) => q.label), ["Who needs me?", "Any clashes?", "What next?"]);
+  assert.deepEqual(QUICK.map((q) => q.label), ["Who needs me?", "Any clashes?", "What next?", "Standup"]);
+  assert.ok(QUICK.at(-1).standup && QUICK.at(-1).ask === STANDUP);
   assert.ok(QUICK.every((q) => q.ask.length > q.label.length));
+});
+
+test("standup reads today's own commits and asks for a note to paste", () => {
+  assert.match(STANDUP, /standup/i);
+  assert.deepEqual(todayLook("me@x.dev"), ["log", "--since=midnight", "--no-merges", "--pretty=format:%h %s", "--author=<me@x.dev>"]);
+  assert.equal(todayLook("").length, 4);
+  const prompt = systemPrompt("## A", 1, { standup: true });
+  assert.match(prompt, /Done:[\s\S]*In progress:[\s\S]*Blocked:/);
+  assert.doesNotMatch(prompt, /two to five short paragraphs/);
+  assert.match(systemPrompt("## A", 1), /two to five short paragraphs/);
+  assert.match(buildMemory([{ name: "B", space: "s", status: "idle", today: "abc fix", screen: "" }]), /Committed today:\nabc fix\nScreen:/);
+  assert.doesNotMatch(buildMemory([{ name: "B", space: "s", status: "idle", today: "x ghp_AbCdEf0123456789AbCdEf0123456789abcd", screen: "" }]), /AbCdEf/);
 });
