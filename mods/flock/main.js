@@ -1,11 +1,12 @@
 // Agents in grouped or priority views; parents take their most urgent sub-agent's place.
 
 import { View, div, image, svg } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input } from "gpui-base";
+import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { agents, settings, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, hc, checking, notify, exec } from "herdr";
 import { parseContext, parseModel, parseQuota, parseCost } from "./agent-stats.js";
 import { watchAgent, parseShortstat, changeSince, formatChange } from "./watch.js";
 import { findSecrets, secretsInDiff, secretFilesToCommit, secretNews } from "./secrets.js";
+import { loadPrompts, savePrompt, removePrompt, promptLabel, recipients, sentLine } from "./broadcast.js";
 import { watchStatuses, keepEvents, awayStep, summarize } from "./recap.js";
 import { onMainBranch, branchNews } from "./branch.js";
 import { changedFiles, collisions, collisionNews, collisionLine, repoName } from "./collide.js";
@@ -106,6 +107,7 @@ const LIFE_WORD = { alarm: "Wake up!", nap: "Napping", rest: "Resting" };
 const moodOf = (status, life) => (status === "idle" ? LIFE_WORD[life] : MOOD[status] ?? "");
 const titleCase = (s) => s[0].toUpperCase() + s.slice(1);
 const STATS_PERIOD = 15000;
+const PROMPTS_KEY = "prompts";
 const RECAP_KEY = "flock.recap";
 const RECAP_PERIOD = 10000;
 const REPO_PERIOD = 30000; // how often the agents' checkouts are looked at for warnings
@@ -203,6 +205,7 @@ export default class Agents extends View {
   init(_props, cx) {
     if (props()?.rename) return this.initRename();
     if (props()?.handoff) return this.initHandoff(cx);
+    if (props()?.broadcast) return this.initBroadcast();
     if (props()?.sortMenu || props()?.needsList || props()?.recap) return;
     this.folded = new Set();
     // Each agent's last state and when it changed (ms), kept across restarts.
@@ -688,6 +691,107 @@ export default class Agents extends View {
     }, () => { this.sent = "failed"; cx.notify(); });
   }
 
+  initBroadcast() {
+    this.prompts = loadPrompts(localStorage.getItem(PROMPTS_KEY));
+    this.picked = new Set();
+    this.message = "";
+    this.asking = false; // Send was pressed once: press again to confirm
+    this.result = "";
+    this.area = TextareaState.new({ placeholder: "Type a message, or pick a saved prompt above.", value: "", rows: 5 });
+    this.area.on("change", (_e, cx) => { this.message = this.area.value(); this.asking = false; this.result = ""; cx.notify(); });
+  }
+
+  keepPrompts(list, cx) {
+    this.prompts = list;
+    localStorage.setItem(PROMPTS_KEY, JSON.stringify(list));
+    cx.notify();
+  }
+
+  // The second press sends. Who may receive it is checked again at that moment.
+  sendBroadcast(cx) {
+    const to = recipients(agents(), this.picked);
+    const text = this.message.trim();
+    if (!to.length || !text || this.sending) return;
+    if (!this.asking) { this.asking = true; cx.notify(); return; }
+    const names = shared(NAMES_KEY) ?? {};
+    const called = to.map((a) => names[a.address] ?? a.program?.name ?? a.address);
+    this.sending = true;
+    this.asking = false;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const results = await Promise.allSettled(to.map((a) => hc(["send", a.address, text])));
+      const ok = results.map((r) => r.status === "fulfilled" && r.value.code === 0);
+      this.result = sentLine(called.filter((_, i) => ok[i]), called.filter((_, i) => !ok[i]));
+      this.sending = false;
+      this.picked = new Set(to.filter((_, i) => !ok[i]).map((a) => a.address)); // only the failed stay ticked
+      cx.notify();
+    });
+  }
+
+  broadcastBox(t) {
+    const everyone = agents();
+    const cast = shared(CAST_KEY) ?? {};
+    const names = shared(NAMES_KEY) ?? {};
+    const variants = shared(VARIANT_KEY) ?? {};
+    const to = recipients(everyone, this.picked);
+    const label = (s) => div().text_size(10).font_semibold().text_color(t.accent).child(s.toUpperCase());
+    const ready = to.length > 0 && this.message.trim() !== "" && !this.sending;
+    const send = this.sending ? "Sending…" : this.asking ? `Confirm: send to ${to.length}` : `Send to ${to.length} ${to.length === 1 ? "agent" : "agents"}`;
+    const working = to.filter((a) => a.status === "working").length;
+    return v_flex().w_full().h_full().p(18).gap(10).bg(t.popover).text_color(t.foreground)
+      .child(h_flex().items_center().gap(10)
+        .child(v_flex().flex_1().min_w(0)
+          .child(div().text_size(15).font_semibold().child("Send to your agents"))
+          .child(div().text_size(11).text_color(t.dim).child("One message, to everyone you tick. Enter is pressed for you.")))
+        .child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).border(1).border_color(t.border).text_size(10).text_color(t.dim).child("Esc")))
+      .child(div().h(1).w_full().flex_none().bg(t.border))
+      .child(label("Saved prompts"))
+      .child(h_flex().gap(5).flex_wrap().flex_none()
+        .when(this.prompts.length === 0, (el) => el.child(div().text_size(11.5).text_color(t.dim).child("None saved. Type one below and press Save.")))
+        .children(this.prompts.map((p, i) => h_flex().id(`prompt-${i}`).h(24).pl(9).pr(4).gap(4).items_center().flex_none().rounded(12).border(1).border_color(t.border)
+          .text_size(11.5).text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(p)
+          .on_click((_e, cx) => { this.area.set_value(p); this.message = p; this.asking = false; this.result = ""; cx.notify(); })
+          .child(promptLabel(p))
+          .child(div().id(`prompt-remove-${i}`).px(4).rounded(8).text_color(t.dim).hover((s) => s.text_color(t.blocked)).tooltip("Remove this saved prompt")
+            .on_click((_e, cx) => { cx.stop_propagation(); this.keepPrompts(removePrompt(this.prompts, p), cx); }).child("×")))))
+      .child(label("Message"))
+      .child(Textarea.new(this.area).w_full().flex_none().px(8).py(6).rounded(4).border(2).border_color(t.input).bg(t.background).text_size(12).text_color(t.foreground))
+      .child(h_flex().gap(10).items_center()
+        .child(label("Send to"))
+        .child(div().flex_1())
+        .child(div().id("pick-all").text_size(11).text_color(t.dim).cursor_pointer().hover((s) => s.text_color(t.foreground))
+          .on_click((_e, cx) => { this.picked = new Set(everyone.filter((a) => a.status !== "blocked").map((a) => a.address)); this.asking = false; cx.notify(); }).child("All"))
+        .child(div().id("pick-none").text_size(11).text_color(t.dim).cursor_pointer().hover((s) => s.text_color(t.foreground))
+          .on_click((_e, cx) => { this.picked = new Set(); this.asking = false; cx.notify(); }).child("None")))
+      .child(v_flex().id("broadcast-targets").flex_1().min_h(0).overflow_y_scrollbar().gap(4)
+        .when(everyone.length === 0, (el) => el.child(div().p(10).text_size(12).text_color(t.dim).child("No agent is running.")))
+        .children(everyone.map((a) => {
+          const blocked = a.status === "blocked";
+          const on = this.picked.has(a.address) && !blocked;
+          const hero = cast[a.address];
+          return h_flex().id(`bc-${a.address}`).h(40).px(10).gap(10).flex_none().rounded(4).items_center()
+            .border(2).border_color(on ? t.accent : t.border).bg(on ? t.selected : t.raised)
+            .when(blocked, (el) => el.opacity(0.55).tooltip("Needs you: answer it first, or your message would be taken as the answer"))
+            .when(!blocked, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover))
+              .on_click((_e, cx) => { on ? this.picked.delete(a.address) : this.picked.add(a.address); this.asking = false; this.result = ""; cx.notify(); }))
+            .when(Boolean(hero), (el) => el.child(image(`mods/flock/sprites/${variants[a.address] ? `${hero}-alt` : hero}.svg`).w(26).h(26).flex_none()))
+            .child(v_flex().flex_1().min_w(0)
+              .child(div().truncate().text_size(12.5).font_semibold().child(names[a.address] ?? a.program?.name ?? a.address))
+              .child(div().truncate().text_size(10.5).text_color(t.dim).child(a.space_name ?? "")))
+            .child(div().flex_none().text_size(10.5).text_color(blocked ? t.blocked : t.muted).child(MOOD[a.status] ?? ""))
+            .child(div().flex_none().size(14).rounded(3).border(1).border_color(on ? t.accent : t.input).bg(on ? t.accent : t.raised));
+        })))
+      .when(working > 0 && !this.result, (el) => el.child(div().text_size(11).text_color(t.done).child(`${working} ${working === 1 ? "is" : "are"} working: this arrives as the next message.`)))
+      .when(Boolean(this.result), (el) => el.child(div().text_size(11.5).text_color(t.foreground).child(this.result)))
+      .child(h_flex().gap(8).justify_end().items_center()
+        .child(div().id("prompt-save").h(32).px(14).flex().items_center().rounded(4).border(2).border_color(t.input).bg(t.raised).text_size(12.5).font_semibold()
+          .cursor_pointer().on_click((_e, cx) => this.keepPrompts(savePrompt(this.prompts, this.message), cx)).child("Save prompt"))
+        .child(div().flex_1())
+        .child(div().id("broadcast-send").h(32).px(16).flex().items_center().rounded(4).border(2).border_color(ready ? t.solid : t.input).bg(ready ? t.solid : t.raised)
+          .text_color(ready ? t.solid_foreground : t.foreground).text_size(12.5).font_semibold()
+          .when(ready, (el) => el.cursor_pointer().on_click((_e, cx) => this.sendBroadcast(cx))).when(!ready, (el) => el.opacity(0.45)).child(send)));
+  }
+
   handoffBox(t) {
     const p = props();
     const cast = shared(CAST_KEY) ?? {};
@@ -971,6 +1075,7 @@ export default class Agents extends View {
     const t = theme();
     if (props()?.rename) return this.renameBox(t);
     if (props()?.handoff) return this.handoffBox(t);
+    if (props()?.broadcast) return this.broadcastBox(t);
     if (props()?.needsList) return this.needsList(t);
     if (props()?.sortMenu) return this.sortMenu(t);
     if (props()?.recap) return this.recapList(t);
@@ -1287,6 +1392,9 @@ export default class Agents extends View {
             .when(filter.id !== "all", (el) => el.child(div().id("ag-filter").px(6).h(18).flex().items_center().rounded(5).bg(t.accent + "26").text_size(10.5)
               .font_semibold().text_color(t.accent).cursor_pointer().tooltip("Showing only this. Click to show everyone.")
               .on_click((_e, cx) => { setShared(FILTER_KEY, "all"); cx.notify(); }).child(`${filter.label} \u00d7`)))
+            .child(div().id("ag-broadcast").cursor_pointer().text_size(13).text_color(t.dim).hover((s) => s.text_color(t.foreground))
+              .tooltip("Saved prompts: send one message to several agents")
+              .on_click(() => openOverlay({ mod: "flock", kind: "dialog", width: 480, height: 640, props: { broadcast: true } })).child("⇉"))
             .child(div().id("ag-find").cursor_pointer().text_color(this.finding ? t.accent : t.dim).tooltip("Find an animal")
               .on_click((_e, cx) => {
                 this.finding = !this.finding;
