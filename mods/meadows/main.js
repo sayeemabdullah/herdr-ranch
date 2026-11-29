@@ -879,6 +879,7 @@ export default class Spaces extends View {
       ["update", "Version and update button", "bottom right of the window"],
       ["clash", "Collision warnings", "two agents changing one folder"],
       ["secrets", "Secret watch", "keys on screens and in changes"],
+      ["branch", "Wrong branch warning", "changes made on main or master"],
     ];
     const two = (shared(LAYOUT_KEY) ?? {}).columns === 2;
     const sidePanel = (shared(LAYOUT_KEY) ?? {}).chat !== "popup";
