@@ -4,6 +4,7 @@
 
 - **Security: Ranch Chat can no longer run anything.** In 0.6.0 to 0.7.0, with **Reads code** on, the read-only git permissions also allowed `git diff --output` (writes a file) and `git grep --open-files-in-pager` (runs a program), so text on an agent's screen could have made the parrot do either. The parrot now has no shell: it can only read and search files in your agents' folders. Please update.
 - **Secrets are held back.** `.env`, key and credential files cannot be opened and are left out of diffs, and text that looks like a key, token or password is hidden before it is sent.
+- **While you were away.** A summary and a **Recap** list when you come back after 20 minutes or more.
 - **Wrong branch warning.** A warning when an agent changes files directly on the main branch.
 - **Secret watch.** A warning when a key or password shows on a screen or sits in uncommitted changes, or a secret file is about to be committed.
 - **Collision warning.** A toast and a red line on the cards when agents share a checkout with uncommitted changes. Switch it off in Ranch settings.

@@ -880,6 +880,7 @@ export default class Spaces extends View {
       ["clash", "Collision warnings", "two agents changing one folder"],
       ["secrets", "Secret watch", "keys on screens and in changes"],
       ["branch", "Wrong branch warning", "changes made on main or master"],
+      ["recap", "Away recap", "what happened while you were gone"],
     ];
     const two = (shared(LAYOUT_KEY) ?? {}).columns === 2;
     const sidePanel = (shared(LAYOUT_KEY) ?? {}).chat !== "popup";

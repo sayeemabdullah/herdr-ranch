@@ -6,6 +6,7 @@ import { agents, settings, terminals, panes, focused, spaces, run, theme, shared
 import { parseContext, parseModel, parseQuota, parseCost } from "./agent-stats.js";
 import { watchAgent, parseShortstat, changeSince, formatChange } from "./watch.js";
 import { findSecrets, secretsInDiff, secretFilesToCommit, secretNews } from "./secrets.js";
+import { watchStatuses, keepEvents, awayStep, summarize } from "./recap.js";
 import { onMainBranch, branchNews } from "./branch.js";
 import { changedFiles, collisions, collisionNews, collisionLine, repoName } from "./collide.js";
 import { pickContext, buildHandoff, parseLines } from "./handoff.js";
@@ -105,6 +106,8 @@ const LIFE_WORD = { alarm: "Wake up!", nap: "Napping", rest: "Resting" };
 const moodOf = (status, life) => (status === "idle" ? LIFE_WORD[life] : MOOD[status] ?? "");
 const titleCase = (s) => s[0].toUpperCase() + s.slice(1);
 const STATS_PERIOD = 15000;
+const RECAP_KEY = "flock.recap";
+const RECAP_PERIOD = 10000;
 const REPO_PERIOD = 30000; // how often the agents' checkouts are looked at for warnings
 const muted = (key) => (shared("ranch.hide") ?? {})[key] === true;
 const SUMMARY_KEY = "flock.summary";
@@ -200,7 +203,7 @@ export default class Agents extends View {
   init(_props, cx) {
     if (props()?.rename) return this.initRename();
     if (props()?.handoff) return this.initHandoff(cx);
-    if (props()?.sortMenu || props()?.needsList) return;
+    if (props()?.sortMenu || props()?.needsList || props()?.recap) return;
     this.folded = new Set();
     // Each agent's last state and when it changed (ms), kept across restarts.
     try { this.changed = JSON.parse(localStorage.getItem("changed") ?? "{}"); } catch { this.changed = {}; }
@@ -238,6 +241,14 @@ export default class Agents extends View {
     // Each agent's model and context use, read off its screen: { model, ctx }.
     this.stats = {};
     if (checking()) return;
+    // The log behind "While you were away", kept across restarts.
+    try { this.events = JSON.parse(localStorage.getItem("events") ?? "[]"); } catch { this.events = []; }
+    if (!Array.isArray(this.events)) this.events = [];
+    this.statuses = {};
+    this.away = { since: null };
+    this.missed = null; // when you left, while there is a recap to read
+    cx.timer.every(RECAP_PERIOD, (cx) => this.watchAway(cx));
+    this.watchAway(cx);
     this.seenClash = new Set();
     this.seenBranch = new Set();
     this.seenSecrets = new Set();
@@ -246,6 +257,57 @@ export default class Agents extends View {
     this.readRepos(cx);
     cx.timer.every(STATS_PERIOD, (cx) => this.readStats(cx));
     this.readStats(cx);
+  }
+
+  logEvents(events) {
+    this.events = keepEvents(this.events ?? [], events);
+    localStorage.setItem("events", JSON.stringify(this.events));
+  }
+
+  // Runs on a timer, not in render: a window in the background may not draw at all.
+  watchAway(cx) {
+    const list = agents();
+    const seen = watchStatuses(this.statuses, list, Date.now());
+    this.statuses = seen.state;
+    if (seen.events.length) {
+      const names = shared(NAMES_KEY) ?? {};
+      this.logEvents(seen.events.map((e) => ({ ...e, name: names[e.address] ?? "An agent" })));
+    }
+    const away = awayStep(this.away, window()?.active !== false, Date.now());
+    this.away = away;
+    if (away.returned == null || muted("recap")) return;
+    const found = summarize(this.events, away.returned, list.filter((a) => a.status === "blocked").length);
+    if (!found) return;
+    this.missed = away.returned;
+    notify({ title: "While you were away", body: `${found.line}. Click Recap above the agents.`, level: "info", icon: "mods/flock/sprites/sheepdog.svg" });
+    cx.notify();
+  }
+
+  openRecap(cx) {
+    const waiting = agents().filter((a) => a.status === "blocked").length;
+    const found = summarize(this.events, this.missed, waiting);
+    setShared(RECAP_KEY, { line: found?.line ?? "Nothing new", events: found?.events.slice(0, 30) ?? [] });
+    this.missed = null;
+    openOverlay({ mod: "flock", kind: "popup", width: 320, height: 420, props: { recap: true } });
+    cx.notify();
+  }
+
+  // The recap popup: what happened, newest first; a row takes you to that agent.
+  recapList(t) {
+    const recap = shared(RECAP_KEY) ?? { line: "Nothing new", events: [] };
+    const WHAT = { done: "finished a task", needs: "asked for you", warning: "" };
+    const now = Date.now();
+    return v_flex().w_full().p(5).bg(t.popover).text_size(12.8)
+      .child(div().px(8).pt(4).font_semibold().text_color(t.foreground).child("While you were away"))
+      .child(div().px(8).pb(6).text_size(11).text_color(t.dim).child(recap.line))
+      .child(v_flex().id("recap-rows").max_h(340).overflow_y_scrollbar()
+        .children(recap.events.map((e, i) => h_flex().id(`recap-${i}`).min_h(36).px(8).py(3).gap(8).rounded(7).items_center().flex_none()
+          .hover((el) => el.bg(t.hover)).cursor_pointer()
+          .on_click(() => { if (e.pane) run("pane.focus", { pane: e.pane }); closeOverlay(props().overlay); })
+          .child(v_flex().flex_1().min_w(0)
+            .child(div().truncate().text_color(e.kind === "done" ? t.foreground : t.blocked).child(e.kind === "warning" ? e.text : `${e.name} ${WHAT[e.kind]}`))
+            .child(div().truncate().text_size(11).text_color(t.dim).child(e.space ?? "")))
+          .child(div().flex_none().text_size(11).text_color(t.dim).child(`${duration(now - e.at)} ago`)))));
   }
 
   // Looks at the checkout of every agent on this computer and warns about what could go wrong there.
@@ -352,6 +414,7 @@ export default class Agents extends View {
 
   // A warning toast with the animal in its worried pose; it takes you to the agent when clicked.
   alertToast(a, title, body) {
+    this.logEvents([{ at: Date.now(), kind: "warning", address: a.address, pane: a.pane, space: a.space_name ?? "", text: title }]);
     const hero = (shared(CAST_KEY) ?? {})[a.address];
     const variant = (shared(VARIANT_KEY) ?? {})[a.address];
     notify({
@@ -498,6 +561,7 @@ export default class Agents extends View {
       stuck: [`${name} looks stuck`, "Working, but its screen hasn't changed for 5 minutes."],
       port: [`${name}: port ${facts.port} is already in use`, "Another process holds it."],
     }[kind];
+    this.logEvents([{ at: Date.now(), kind: "warning", address: a.address, pane: a.pane, space: a.space_name ?? "", text: text[0] }]);
     const post = (body) => notify({
       title: text[0],
       body,
@@ -909,6 +973,7 @@ export default class Agents extends View {
     if (props()?.handoff) return this.handoffBox(t);
     if (props()?.needsList) return this.needsList(t);
     if (props()?.sortMenu) return this.sortMenu(t);
+    if (props()?.recap) return this.recapList(t);
     const collapsed = narrow();
     const sort = sortOf();
     let list = agents();
@@ -1216,6 +1281,9 @@ export default class Agents extends View {
               .tooltip("Bring everyone back")
               .on_click((_e, cx) => { tuckedAway.forEach((a) => this.settle(a.address, false)); cx.notify(); })
               .child(`✓ ${tuckedAway.length} in the barn`)))
+            .when(this.missed != null, (el) => el.child(div().id("ag-recap").px(6).h(18).flex().items_center().rounded(5).bg(t.accent + "26").text_size(10.5)
+              .font_semibold().text_color(t.accent).cursor_pointer().tooltip("What happened while you were away")
+              .on_click((_e, cx) => this.openRecap(cx)).child("Recap")))
             .when(filter.id !== "all", (el) => el.child(div().id("ag-filter").px(6).h(18).flex().items_center().rounded(5).bg(t.accent + "26").text_size(10.5)
               .font_semibold().text_color(t.accent).cursor_pointer().tooltip("Showing only this. Click to show everyone.")
               .on_click((_e, cx) => { setShared(FILTER_KEY, "all"); cx.notify(); }).child(`${filter.label} \u00d7`)))
