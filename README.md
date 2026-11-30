@@ -11,11 +11,11 @@
 
 <p><a href="https://github.com/sayeemabdullah/herdr-ranch/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/sayeemabdullah/herdr-ranch/ci.yml?branch=master&style=flat-square&label=CI"></a> <a href="https://herdr.dev"><img alt="herdr layout, herdr-app 0.1.16" src="https://img.shields.io/badge/herdr%20layout-0.1.16-222?style=flat-square"></a> <a href="https://nodejs.org"><img alt="Node 22 or newer, for the tests" src="https://img.shields.io/badge/node-%E2%89%A5%2022-339933?style=flat-square&logo=node.js&logoColor=white"></a> <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-0969da?style=flat-square"></a></p>
 
-[Install](#install) · [Update](#update) · [What you get](#what-you-get) · [Servers and worktrees](#servers-and-worktrees) · [Memory share](#memory-share) · [Ranch Chat](#ranch-chat) · [The cast](#the-cast) · [What it runs](#what-it-runs) · [Develop](#develop) · [Contributing](CONTRIBUTING.md)
+[Install](#install) · [Update](#update) · [What you get](#what-you-get) · [Servers and worktrees](#servers-and-worktrees) · [Developer helpers](#developer-helpers) · [Memory share](#memory-share) · [Ranch Chat](#ranch-chat) · [The cast](#the-cast) · [What it runs](#what-it-runs) · [Develop](#develop) · [Contributing](CONTRIBUTING.md)
 
 <br>
 
-<img src="preview.png" alt="Herdr Ranch: every coding agent is a tiny pixel animal. Six features including Ranch Chat, the window with spaces, the Reviewer section with Scout and the ranch board, and the twelve animals on a fence" width="900">
+<img src="preview.png" alt="Herdr Ranch: every coding agent is a tiny pixel animal. Six features including warnings before trouble, Ranch Chat, the window with spaces, the Reviewer section with Scout and the ranch board, and the twelve animals on a fence" width="900">
 
 <br>
 
@@ -52,7 +52,7 @@ The terminal stays plain: no background art, nothing on the right. CPU, RAM and 
 <td width="33%" valign="top">
 
 ### Tools for developers
-Warnings before an agent runs out of context or quota, or gets stuck. What each task changed. Spend per agent and per day. One list of every agent waiting on you, and a button that jumps to the next. Hand what one agent has been doing to another. Dev servers and worktrees under your spaces. **Ranch Chat**: plan with a parrot that already knows what your agents are doing, can read their git and code, and answers in plain chat, with the model you pick.
+Warnings before trouble: two agents in one folder, a key on screen, edits on `main`, context or quota running out, a stuck agent. What each task changed, spend, a recap of what you missed, and one message to several agents. Hand work from one agent to another. Dev servers and worktrees under your spaces. **Ranch Chat**: a parrot that knows what your agents are doing, reads their code, and writes your standup.
 
 </td>
 </tr>
@@ -76,7 +76,7 @@ Looking at an animal (focusing its pane) resets it to "Resting". Sub-agents show
 - **Spaces** with arch-badge emblems (barn, silo, haystack, pond, windmill, orchard, fence). The sky follows your clock: dawn, day, dusk, night with a moon and stars. A star twinkles while an agent in that space is working.
 - **Reviewer.** A space where [PR Reviewer](https://github.com/sayeemabdullah/herdr-PR-reviewer)'s PR Panel (or its watcher) is running moves out of the list into a section of its own under Spaces. The space's name doesn't matter, and a space that only has "PR Reviewer" in its name (say, where you write the plugin) stays a normal space: Scout the sheepdog, what it is doing (Reviewing, Needs you, Review done, Waiting for PRs), one click to the space. Claude reviews the pull requests you're asked to review there.
 
-- **Quiet when you want it.** Each section's heading (Reviewer, Servers, Worktrees) has a chevron: click it to fold the section, and herdr remembers. Worktrees starts folded. The **···** button in the status bar at the bottom, just left of CPU, opens "Ranch settings", where you untick Reviewer, Servers, Worktrees, the Ranch board (the tree) or the version and update button to hide them for good (also the **Chat button**), tick **Two agents per row** for smaller cards side by side, and choose whether Chat opens in a side panel or a pop-up (**Chat in a side panel**). Hiding Reviewer puts Scout's space back in the Spaces list.
+- **Quiet when you want it.** Each section's heading (Reviewer, Servers, Worktrees) has a chevron: click it to fold the section, and herdr remembers. Worktrees starts folded. The **···** button in the status bar at the bottom, just left of CPU, opens "Ranch settings", where you untick Reviewer, Servers, Worktrees, the Ranch board (the tree) or the version and update button to hide them for good (also the **Chat button**, the warnings and the away recap), tick **Two agents per row** for smaller cards side by side, and choose whether Chat opens in a side panel or a pop-up (**Chat in a side panel**). Hiding Reviewer puts Scout's space back in the Spaces list.
 
 <p align="center"><img src="assets/ranch-settings.png" alt="The Ranch settings popup: ticked or unticked boxes for Reviewer, Servers, Worktrees, the Ranch board, the Chat button, the version and update button, collision warnings, secret watch, the wrong branch warning and the away recap, and boxes for two agents per row and for Chat in a side panel" width="280"><br><sub>The sidebar settings. Drawn from the real colours; the names are made up.</sub></p>
 
@@ -86,11 +86,6 @@ Looking at an animal (focusing its pane) resets it to "Resting". Sub-agents show
 
 <p align="center"><img src="assets/two-columns.png" alt="The Agents list in two columns: Basil working, then six resting animals, two to a row, each card with the animal, its name and the space it is connected to" width="280"><br><sub>The real sidebar with two agents per row.</sub></p>
 
-- **Collision warning.** When two or more agents on this computer share one checkout with uncommitted changes and one of them is working, you get a toast and their cards say "⚠ Shares app with Pickle". Git can't tell which agent changed what, so it warns about the sharing; agents in separate worktrees don't trigger it. Untick **Collision warnings** in Ranch settings to switch it off.
-- **Secret watch.** A toast and a red card line when something shaped like a key appears on an agent's screen (private keys, Anthropic, GitHub, AWS, Google and Slack keys, passwords in URLs), or in uncommitted changes on this computer, or when a file such as `.env` is about to be committed because git isn't ignoring it. The secret itself is never shown or stored. It matches known patterns only, doesn't read the contents of new untracked files and doesn't look at commits already made, so it is a safety net, not a scanner. Untick **Secret watch** in Ranch settings to switch it off.
-- **Wrong branch warning.** When an agent on this computer is working with uncommitted changes on `main`, `master` or the repo's default branch, you get a toast and its card says "⚠ Changing main directly". Untick **Wrong branch warning** in Ranch settings to switch it off.
-- **While you were away.** Come back to the window after 20 minutes or more and a toast sums it up, for example "3 tasks done, 1 waiting for you, 1 warning". A **Recap** chip in the Agents header opens the list; click a row to jump to that agent. It only covers time herdr was running. Untick **Away recap** in Ranch settings to switch it off.
-- **Saved prompts and broadcast.** The **⇉** button in the Agents header opens a window: pick a saved prompt or type a message, tick the agents, press **Send** and then **Confirm**. Enter is pressed for you. An agent that **needs you** can't be ticked, so your message is never taken as the answer to its question. Save your own prompts (up to 12) or remove them with ×.
 - **Show one state, waiting first.** The sort button has Priority (needs you, then done, working, resting), Waiting longest first, and Grouped by space, plus a **Show** list: Everyone, Needs you, Working, Done or Resting. A chip in the header says what is filtered; click it to clear.
 - **"N needs you" in the status bar** is a red button. Click it to jump to the next agent waiting for you, and again for the one after.
 - **Scout while reviewing.** Its card in the Reviewer section lights up with a coloured edge and "Reviewing" while it works. Scout always wags its tail, whether it is waiting, reviewing, done or needs you.
@@ -113,7 +108,25 @@ Looking at an animal (focusing its pane) resets it to "Resting". Sub-agents show
 
 ### Developer helpers
 
-- **Warnings.** A toast in the animal's voice, once, when an agent's context is 80% full, when the 5-hour quota is down to 10%, or when an agent has been working for 5 minutes with an unchanged screen ("looks stuck"). Click it to go to that agent.
+Everything here is on by default. Each warning and the recap has its own box in Ranch settings.
+
+#### Warnings
+
+A warning is a toast (click it to go to that agent). The first three also put a red line on the agent's card for as long as the problem lasts.
+
+- **Collision warning.** When two or more agents on this computer share one checkout with uncommitted changes and one of them is working, you get a toast and their cards say "⚠ Shares app with Pickle". Git can't tell which agent changed what, so it warns about the sharing; agents in separate worktrees don't trigger it. Untick **Collision warnings** in Ranch settings to switch it off.
+- **Secret watch.** A toast and a red card line when something shaped like a key appears on an agent's screen (private keys, Anthropic, GitHub, AWS, Google and Slack keys, passwords in URLs), or in uncommitted changes on this computer, or when a file such as `.env` is about to be committed because git isn't ignoring it. The secret itself is never shown or stored. It matches known patterns only, doesn't read the contents of new untracked files and doesn't look at commits already made, so it is a safety net, not a scanner. Untick **Secret watch** in Ranch settings to switch it off.
+- **Wrong branch warning.** When an agent on this computer is working with uncommitted changes on `main`, `master` or the repo's default branch, you get a toast and its card says "⚠ Changing main directly". Untick **Wrong branch warning** in Ranch settings to switch it off.
+- **Context, quota and stuck.** Once each, when an agent's context is 80% full, when the 5-hour quota is down to 10%, or when an agent has been working for 5 minutes with an unchanged screen ("looks stuck").
+- **Port clash.** See [Servers and worktrees](#servers-and-worktrees).
+
+#### Keeping up
+
+- **While you were away.** Come back to the window after 20 minutes or more and a toast sums it up, for example "3 tasks done, 1 waiting for you, 1 warning". A **Recap** chip in the Agents header opens the list; click a row to jump to that agent. It only covers time herdr was running. Untick **Away recap** in Ranch settings to switch it off.
+- **Saved prompts and broadcast.** The **⇉** button in the Agents header opens a window: pick a saved prompt or type a message, tick the agents, press **Send** and then **Confirm**. Enter is pressed for you. An agent that **needs you** can't be ticked, so your message is never taken as the answer to its question. Save your own prompts (up to 12) or remove them with ×.
+
+#### Also
+
 - **What a task changed.** When an agent finishes, its card and the "All done" toast show something like `✎ 3 files +120 −30`: the change in its git folder between the start and the end of the task. New untracked files aren't counted, a commit during the task clears the numbers, and remote machines are skipped.
 - **Spend.** Each card shows its session cost; the board adds up today's. Click the amount on the board to start counting from zero. The cost is read only from the status-line row, so a dollar amount in the chat is never counted.
 - **Toasts** like "Clover: baa! All done", with the animal's picture, and system banners when herdr is in the background.
@@ -190,7 +203,7 @@ The right end of the status bar (bottom of the window) shows the installed versi
 
 <p align="center"><img src="assets/update-button.png" alt="The status bar with the gold Update to v0.3.0 button with an up arrow, left of the CPU, RAM and Disk meters" width="720"></p>
 
-Click it. Click it: it downloads that release and runs its installer in the background, on this computer, and a toast tells you when it is done (or why it could not). The check looks at GitHub's latest release a few seconds after start and then every 6 hours, and sends nothing about you. It needs the version file the installer writes (`herdr-ranch.version` in herdr's folder), so a copy installed before the button existed gets the button after its next manual update.
+Click it: it downloads that release and runs its installer in the background, on this computer, and a toast tells you when it is done (or why it could not). The check looks at GitHub's latest release a few seconds after start and then every 6 hours, and sends nothing about you. It needs the version file the installer writes (`herdr-ranch.version` in herdr's folder), so a copy installed before the button existed gets the button after its next manual update.
 
 To update by hand, pull the repo and run the installer again:
 
@@ -240,23 +253,24 @@ rm -rf layouts/Herdr-Ranch.* themes/ranch-*.json mods/flock mods/flock-status mo
 
 A new agent gets one of the 8 common animals nobody is using; when all 8 are taken it takes one of the least used, in alternate colours. About 1 agent in 10 is a rare animal instead (fox 6%, owl 3%, dragon 1% of all agents). Rares never use up a common slot, and Scout is never given to an agent. The green parrot with the red crest belongs to Ranch Chat alone; no agent is ever a parrot. The animal, its name and its colour are kept per terminal, so they survive restarts.
 
-### Ranch Chat
+## Ranch Chat
 
 <p align="center"><img src="assets/ranch-chat.png" alt="Ranch Chat as the right side panel: a small parrot header with a Sonnet 5.5 button, a line saying it knows 3 of 3 agents and reads code, a question about where the export splits chunks, and the parrot answering in three short plain messages with a typing indicator" width="300"><br><sub>Ranch Chat in the side panel. The names and the answer are made up.</sub></p>
 
-Click the parrot **Chat** button in the top bar, just before the **+**, to plan with a parrot that already knows what your agents are doing, and can look at their git and code.
+Click the parrot **Chat** button in the top bar, just before the **+**, to plan with a parrot that already knows what your agents are doing, and can look at their git and code. If you used 0.6.0 to 0.7.0, update: 0.8.0 closes a hole that let **Reads code** run commands (see [CHANGELOG.md](CHANGELOG.md)).
 
 - **A side panel you can close, open and resize.** By default Chat opens in the right-hand panel, the one Files and Changes use: click **Chat** again to close it, and drag the divider to make it wider or narrower. Files, Changes and Chat share the panel, so you switch between them with their buttons.
 - **Or a pop-up window.** In Ranch settings (the `···` button), untick **Chat in a side panel** and Chat opens as a window instead.
 
 - **It talks like a person.** Plain chat, no formatting marks: short messages that arrive one after another with a "typing…" pause, and the view follows the newest message, which fades in and rises into place.
 - **It knows your living agents, automatically.** Every message reads each running agent's recent screen (the last 80 conversation lines), its space and folder, and its git: the branch, what changed and the last commits. A new agent joins by itself. Click **Knows 6 of 8 agents** to tick or untick the animals, so you can talk about one, a few or all (**All** and **None** switch everyone).
-- **Quicker to use.** One tap asks **Who needs me?**, **Any clashes?** or **What next?**. **Standup** writes today's note (Done, In progress, Blocked) from your own commits since midnight and what your agents show, as one message to **Copy**; it only knows the folders of agents that are still running. Name an agent ("what is Basil doing?") and only that one is read, which is faster. **Send** turns into **Stop** while you wait: it drops the answer, or shows the rest of a reply at once. Each reply has **Copy**, and a failed one has **Try again**.
+- **Quicker to use.** One tap asks **Who needs me?**, **Any clashes?**, **What next?** or **Standup**. Name an agent ("what is Basil doing?") and only that one is read, which is faster. **Send** turns into **Stop** while you wait: it drops the answer, or shows the rest of a reply at once. Each reply has **Copy**, and a failed one has **Try again**.
+- **Daily standup.** **Standup** writes today's note (Done, In progress, Blocked) from your own commits since midnight and what your agents show, as one message to **Copy**. It only covers the folders of agents that are still running.
 - **It can read your code.** With **Reads code** on (the default), it can open files and search the code of agents on this computer, so it answers from what the code really says and names the file. It has no shell: Ranch Chat itself collects each folder's git state, last commits and uncommitted changes and sends them along. For an agent on another machine it sees the screen and that git summary, but cannot open its files. Switch **Reads code** off and it cannot open any file.
 - **Set the tone and your own instructions.** Click **Style** to pick how it talks (Casual, Friendly, Direct, Formal or Playful) and to write standing instructions, for example "answer in short sentences, always name the file, reply in Bengali". They are saved and used in every message. The parrot still never uses markdown and never changes anything, whatever the instructions say.
 - **Close it** with the **×** at the top right of the panel (or the Chat button again).
 - **Pick the model for the chat:** the small button at the top right (Fable 5.2, Opus 5.5, Sonnet 5.5 (the default) or Haiku 5.5). It is remembered.
-- **Ask anything for planning:** what everyone is working on, which agents might clash, what to do next, how to split a task. Three starter questions are one click away. The chat is kept between openings; **Clear** empties it.
+- **Ask anything for planning:** what everyone is working on, which agents might clash, what to do next, how to split a task. The chat is kept between openings; **Clear** empties it.
 - **It only reads and talks.** Its only tools are reading and searching files inside your agents' folders (never your whole home folder), so it cannot change files, run commands or message your agents. Files that usually hold secrets (`.env`, `*.pem`, `*.key`, SSH keys and the like) are blocked, and text that looks like a key, token or password is hidden before anything is sent. That is a safety net, not a guarantee. It needs a recent Claude Code (one with `--restricted`; tested with 2.1.332). Use Memory share to pass something to an agent.
 - It needs the `claude` command (Claude Code) signed in on this computer, and each message is one `claude` call on your account. Hide the button in Ranch settings (**Chat button**).
 
@@ -268,9 +282,9 @@ Click the parrot **Chat** button in the top bar, just before the **+**, to plan 
 These mods are trusted code. Before you install, know that:
 
 - `flock` sends text to agents only when you press **Send** in Memory share, or **Send** and **Confirm** in Saved prompts (`hc send`).
-- `flock` reads each agent's screen with `hc read` (model, context, quota, cost, whether it looks stuck) every 15 seconds, runs read-only git (`diff --shortstat`, and every 30 seconds `status`) in each agent's folder on this computer, and posts warning toasts.
+- `flock` reads each agent's screen with `hc read` (model, context, quota, cost, whether it looks stuck, anything shaped like a key) every 15 seconds, and runs read-only git in each agent's folder on this computer (`diff --shortstat`; every 30 seconds `rev-parse`, `status`, `symbolic-ref` and, when something changed, `diff`). It posts warning toasts and keeps a short log for the recap on this computer.
 - `meadows` runs `git` (`rev-parse`, `symbolic-ref`, `rev-list`) in each space's folder and watches that repo for changes, to show the branch, and runs `hc machine ls`. This is the same as herdr's own spaces list.
-- `ranch-chat` runs `hc read` and read-only `git` (here, or through `hc exec --on` for a machine) in the folders of the agents you left ticked, and then `claude -p --restricted` with only file reading and searching (no tools at all with **Reads code** off), only when you press **Send** in Ranch Chat. That sends what it reads to Claude.
+- `ranch-chat` runs `hc read` and read-only `git` (status, diff, log, and your `user.email` for the standup) (here, or through `hc exec --on` for a machine) in the folders of the agents you left ticked, and then `claude -p --restricted` with only file reading and searching (no tools at all with **Reads code** off), only when you press **Send** in Ranch Chat. That sends what it reads to Claude.
 - `flock-status` runs `ps`, `vm_stat`, `sysctl` and `df` (and `nproc` and `cat /proc/meminfo` on Linux) every 5 seconds for the meters.
 - `flock-toast` runs `terminal-notifier` or `osascript` (macOS) or `notify-send` (Linux) for system banners when the window is in the background, and plays the animal's sound with herdr's own `playSound`.
 - `ranch-chrome`, `ranch-tabs` and `ranch-pane` only draw: they read herdr's lists and the values the others publish.
@@ -288,7 +302,7 @@ python3 tools/sprites.py            # pictures
 python3 tools/sounds.py             # the animal sounds (standard library only)
 python3 tools/banners.py            # system-banner PNGs; needs Pillow
 python3 tools/demo_gif.py           # the README's demo GIF; needs Pillow
-node --test                         # casting, vitals, stats, warnings, board, memory share, agent list, chat
+node --test                         # casting, vitals, stats, warnings, board, memory share, broadcast, recap, agent list, chat
 python3 -m unittest discover -s tools
 ```
 
@@ -296,7 +310,7 @@ python3 -m unittest discover -s tools
 |---|---|
 | `layouts/` | `Herdr-Ranch.json` and its preview |
 | `themes/` | `ranch-dusk.json`, `ranch-meadow.json` |
-| `mods/flock` | the agent cards, board, bell, find, memory share, sounds' mute button (clone of herdr's `agents`) |
+| `mods/flock` | the agent cards, board, bell, find, warnings, recap, saved prompts, memory share, sounds' mute button (clone of herdr's `agents`) |
 | `mods/meadows` | spaces, the Reviewer, Servers and Worktrees sections (clone of `spaces`) |
 | `mods/flock-status`, `flock-toast` | status bar (with the Update button) and toasts |
 | `mods/ranch-chrome`, `ranch-tabs`, `ranch-pane` | sign and footer, tab bar with the ranch strip and the Chat and Files buttons, pane header |

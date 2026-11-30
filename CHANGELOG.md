@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0
 
 - **Security: Ranch Chat can no longer run anything.** In 0.6.0 to 0.7.0, with **Reads code** on, the read-only git permissions also allowed `git diff --output` (writes a file) and `git grep --open-files-in-pager` (runs a program), so text on an agent's screen could have made the parrot do either. The parrot now has no shell: it can only read and search files in your agents' folders. Please update.
 - **Secrets are held back.** `.env`, key and credential files cannot be opened and are left out of diffs, and text that looks like a key, token or password is hidden before it is sent.

@@ -146,9 +146,9 @@ def main(shot_path=None):
     items = [
         ("Every agent is an animal", "A random pixel animal and name each. Three rare ones.", False),
         ("They live their day", "Nap, ring the alarm, throw confetti when done. A tree grows.", False),
-        ("Chat with a parrot", "A side panel that reads your agents' git and code.", True),
+        ("Chat with a parrot", "It reads your agents' code and writes your standup.", False),
         ("Servers and worktrees", "A critter per dev server; branches as trees with PR and CI.", False),
-        ("Hand off with Memory share", "Send an agent's recent screen to another. You read it first.", False),
+        ("Warns you before trouble", "Shared folders, keys on screen, edits on main.", True),
         ("Scout reviews your PRs", "A sheepdog gets its own Reviewer section.", False),
     ]
     fh, fb, ftag = font(29, HEAVY), font(20, MED), font(15, HEAVY)
@@ -175,12 +175,12 @@ def main(shot_path=None):
         y += 76 if lines == 1 else 102
     ft = font(18, BOLD)
     for k, line in enumerate((
-        "Also: two per row  \u00b7  filter by state  \u00b7  needs-you bell  \u00b7  find",
+        "Also: broadcast  \u00b7  away recap  \u00b7  memory share  \u00b7  find",
         "what a task changed  \u00b7  honest spend  \u00b7  sounds  \u00b7  day and night emblems  \u00b7  CPU/RAM/disk  \u00b7  2 themes",
     )):
         d.text((60, 752 + k * 24), line, font=ft, fill=GOLD)
     # the Update button itself, as it looks in the status bar
-    label = "Update to v0.7.0"
+    label = "Update to v0.8.0"
     fu = font(17, BOLD)
     pw = d.textlength(label, font=fu) + 44
     d.rounded_rectangle((600, 750, 600 + pw, 778), 8, fill=GOLD)
