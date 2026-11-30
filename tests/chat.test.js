@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { MODELS, DEFAULT_MODEL, modelOf, screenTail, remembered, buildMemory, systemPrompt, buildPrompt, claudeArgs, parseReply, plainChat, splitChunks, typingMs, gitBlock, GIT_LOOKS, TONES, toneOf, DEFAULT_TONE, INSTRUCTIONS_CAP } from "../mods/ranch-chat/chat.js";
+import { MODELS, DEFAULT_MODEL, modelOf, screenTail, remembered, buildMemory, systemPrompt, buildPrompt, claudeArgs, parseReply, plainChat, splitChunks, typingMs, gitBlock, GIT_LOOKS, TONES, toneOf, DEFAULT_TONE, INSTRUCTIONS_CAP, redact, codeFolders, PATCH_LOOK } from "../mods/ranch-chat/chat.js";
 
 test("an unknown model falls back to the default", () => {
   assert.equal(modelOf("nope").id, DEFAULT_MODEL);
@@ -61,7 +61,8 @@ test("gitBlock joins status, diff and log, and is empty outside a repo", () => {
 
 test("systemPrompt asks for plain chat, and for code reading only when allowed", () => {
   assert.match(systemPrompt("", 1), /No markdown at all/);
-  assert.match(systemPrompt("", 1, { code: true }), /read the code in those folders/);
+  assert.match(systemPrompt("", 1, { code: true }), /read and search the code in those folders/);
+  assert.doesNotMatch(systemPrompt("", 1, { code: true }), /run read-only git/);
   assert.doesNotMatch(systemPrompt("", 1), /read the code/);
 });
 
@@ -96,17 +97,63 @@ test("typingMs grows with the message and stays short", () => {
   assert.equal(typingMs("x".repeat(5000)), 1700);
 });
 
-test("claudeArgs: no tools by default; read-only ones and folders with code", () => {
+test("claudeArgs: no tools, no MCP servers and no settings-granted access without code", () => {
   const a = claudeArgs({ model: "claude-haiku-5-5", system: "S", prompt: "P" });
   assert.deepEqual(a.slice(0, 2), ["-p", "P"]);
   assert.equal(a[a.indexOf("--model") + 1], "claude-haiku-5-5");
   assert.equal(a[a.indexOf("--tools") + 1], "");
   assert.equal(a[a.indexOf("--append-system-prompt") + 1], "S");
+  assert.ok(a.includes("--restricted") && a.includes("--strict-mcp-config"));
+});
+
+test("claudeArgs with code can only read and search: no shell, secrets denied", () => {
   const c = claudeArgs({ model: "x", system: "S", prompt: "P", code: true, dirs: ["/a", "/b"] });
-  assert.equal(c[c.indexOf("--tools") + 1], "Read,Grep,Glob,Bash");
-  assert.ok(c.includes("Bash(git log *)") && !c.some((t) => /git (push|commit|add|reset)/.test(t)));
+  assert.equal(c[c.indexOf("--tools") + 1], "Read,Grep,Glob");
+  assert.ok(!c.some((t) => /Bash|Write|Edit/.test(t)));
+  assert.ok(c.includes("--restricted") && c.includes("--strict-mcp-config"));
+  assert.ok(!c.includes("--allowed-tools")); // a bare "Read" rule would open every file on the computer
+  for (const rule of ["Read(**/.env)", "Read(**/.env.*)", "Read(**/*.pem)", "Read(**/id_rsa*)"]) assert.ok(c.includes(rule), rule);
   assert.deepEqual(c.filter((_, i) => c[i - 1] === "--add-dir"), ["/a", "/b"]);
   assert.equal(c[c.indexOf("--permission-mode") + 1], "dontAsk");
+});
+
+test("codeFolders never opens the whole computer or a whole home folder", () => {
+  const dirs = codeFolders(["/", "/Users", "/Users/sam", "/Users/sam/", "/home/sam", "/root", "relative", "", "/Users/sam/app", "/Users/sam/app", "/srv/api"]);
+  assert.deepEqual(dirs, ["/Users/sam/app", "/srv/api"]);
+});
+
+test("redact hides keys, tokens and passwords", () => {
+  const secrets = [
+    "sk-ant-api03-AbCdEf0123456789AbCdEf0123456789",
+    "ghp_AbCdEf0123456789AbCdEf0123456789abcd",
+    "github_pat_11ABCDEFG0123456789_abcdefghijklmnop",
+    "AKIAIOSFODNN7EXAMPLE",
+    "xoxb-1234567890-abcdefghij",
+    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.c2lnbmF0dXJlMTIz",
+  ];
+  for (const s of secrets) assert.doesNotMatch(redact(`see ${s} here`), new RegExp(s.slice(-12)), s);
+  assert.equal(redact("DB_PASSWORD=hunter2hunter2"), "DB_PASSWORD=[hidden]");
+  assert.equal(redact('"api_key": "abc123def456"'), '"api_key": "[hidden]"');
+  assert.equal(redact("postgres://app:s3cretpw@db:5432/x"), "postgres://app:[hidden]@db:5432/x");
+  assert.equal(redact("Authorization: Bearer abcdef0123456789xyz"), "Authorization: Bearer [hidden]");
+  assert.equal(redact("a\n-----BEGIN RSA PRIVATE KEY-----\nMIIEabc\n-----END RSA PRIVATE KEY-----\nb"), "a\n[hidden]\nb");
+  assert.doesNotMatch(redact("-----BEGIN PRIVATE KEY-----\nMIIEcut"), /MIIEcut/);
+});
+
+test("redact leaves ordinary code and chat alone", () => {
+  for (const line of ["const token = getToken();", "password: string", "ctx.tokens = 12000", "the secret is to ship small", "https://github.com/a/b/pull/3"]) assert.equal(redact(line), line);
+});
+
+test("buildMemory hides secrets on screens and in git, even a key the screen cap would cut", () => {
+  const key = "ghp_AbCdEf0123456789AbCdEf0123456789abcd";
+  const text = buildMemory([{ name: "Basil", space: "s", status: "idle", git: `+TOKEN=${key}`, screen: `export TOKEN=${key}` }]);
+  assert.doesNotMatch(text, /AbCdEf0123456789/);
+});
+
+test("PATCH_LOOK shows uncommitted code without secret files or outside diff programs", () => {
+  assert.deepEqual(PATCH_LOOK.slice(0, 2), ["diff", "HEAD"]);
+  assert.ok(PATCH_LOOK.includes("--no-ext-diff") && PATCH_LOOK.includes("--no-textconv"));
+  assert.ok(PATCH_LOOK.includes(":(exclude,glob)**/.env") && PATCH_LOOK.includes(":(exclude,glob)**/.env.*") && PATCH_LOOK.includes(":(exclude,glob)**/*.pem"));
 });
 
 test("parseReply returns the text, or the last line of the failure", () => {
