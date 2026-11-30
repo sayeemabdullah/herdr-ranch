@@ -59,6 +59,29 @@ export function screenTail(screen, n = MEMORY_LINES, cap = 6000) {
 /** Everyone alive except the ones switched off: a new agent is in the memory without anyone adding it. */
 export const remembered = (live, off) => live.filter((a) => !(off ?? []).includes(a.address));
 
+/** The question behind the Standup button. */
+export const STANDUP = "Write my standup for today from what my agents did.";
+
+/** Today's own commits in one folder, one argv for `git`; everyone's when the folder has no email set. */
+export const todayLook = (email) => ["log", "--since=midnight", "--no-merges", "--pretty=format:%h %s", ...(email ? [`--author=<${email}>`] : [])];
+
+/** The one-tap questions above the message box. */
+export const QUICK = [
+  { label: "Who needs me?", ask: "Who needs me right now? Say what each of them is waiting for." },
+  { label: "Any clashes?", ask: "Might any of my agents clash, for example by changing the same files or branch?" },
+  { label: "What next?", ask: "What should I do next?" },
+  { label: "Standup", ask: STANDUP, standup: true },
+];
+
+/** The positions of the agents a question names (whole words, any case); empty when it names nobody. */
+export function namedAgents(question, names) {
+  const text = String(question ?? "");
+  return names.flatMap((name, i) => {
+    const word = String(name ?? "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return word && new RegExp(`(?<![\\p{L}\\p{N}])${word}(?![\\p{L}\\p{N}])`, "iu").test(text) ? [i] : [];
+  });
+}
+
 /** The memory text: one block per agent (name, space, folder, state, git, recent screen), the whole kept under MEMORY_CAP. */
 export function buildMemory(blocks, cap = MEMORY_CAP) {
   if (!blocks.length) return "";
@@ -66,9 +89,11 @@ export function buildMemory(blocks, cap = MEMORY_CAP) {
   return blocks
     .map((b) => {
       const head = `## ${b.name}${b.animal ? ` (${b.animal})` : ""} — ${[b.space, b.status].filter(Boolean).join(" · ")}`;
+      if (b.brief) return `${head}\n(not read for this question)`;
       const where = b.folder ? `\nFolder: ${b.folder}${b.machine ? ` (on ${b.machine}; its files cannot be opened from here)` : ""}` : "";
       const git = b.git ? `\nGit:\n${redact(b.git)}` : "";
-      return `${head}${where}${git}\nScreen:\n${screenTail(redact(b.screen), MEMORY_LINES, each) || "(nothing on its screen yet)"}`;
+      const today = b.today ? `\nCommitted today:\n${redact(b.today)}` : "";
+      return `${head}${where}${git}${today}\nScreen:\n${screenTail(redact(b.screen), MEMORY_LINES, each) || "(nothing on its screen yet)"}`;
     })
     .join("\n\n");
 }
@@ -95,7 +120,7 @@ export function gitBlock(results) {
 }
 
 /** What the model is told it is: a person-like colleague who talks in plain, short chat messages. */
-export function systemPrompt(memory, count, { code = false, tone = DEFAULT_TONE, instructions = "" } = {}) {
+export function systemPrompt(memory, count, { code = false, tone = DEFAULT_TONE, instructions = "", standup = false } = {}) {
   const mine = String(instructions ?? "").trim().slice(0, INSTRUCTIONS_CAP);
   const who = count === 0
     ? "No agents are in the memory right now, so answer from the question alone."
@@ -104,7 +129,9 @@ export function systemPrompt(memory, count, { code = false, tone = DEFAULT_TONE,
     "You are Ranch Chat, a parrot who works beside the user like a sharp teammate, helping them plan with their coding agents.",
     "Write the way a person writes in a chat app: plain text only. No markdown at all: no asterisks, no backticks, no headings, no tables, no bullet symbols. Say file names and commands as they are.",
     `Tone: ${toneOf(tone).line}`,
-    "Keep it short. Open with the answer. Use two to five short paragraphs separated by a blank line, each one idea. Call agents by their names. If you list things, put each on its own line starting with a number and a dot, three at most.",
+    standup
+      ? "This is a standup note the user will paste to their team, so write it from the user's point of view with no greeting. Three headings, each on its own line: Done:, In progress:, Blocked:. Under each, one short numbered line per item, at most six, or the word nothing. Done is only what was committed today or an agent clearly finished; never invent work."
+      : "Keep it short. Open with the answer. Use two to five short paragraphs separated by a blank line, each one idea. Call agents by their names. If you list things, put each on its own line starting with a number and a dot, three at most.",
     "Be concrete and honest. If you do not know, or cannot see it, say so in a line instead of guessing. Never repeat the question back. You cannot change files, run anything that writes, or message the agents.",
     mine ? `\nThe user's own standing instructions. Follow them in every answer, except that you still never use markdown and never claim to change anything:\n${mine}` : "",
     "",

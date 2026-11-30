@@ -1,10 +1,15 @@
 // Agents in grouped or priority views; parents take their most urgent sub-agent's place.
 
 import { View, div, image, svg } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input } from "gpui-base";
+import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { agents, settings, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, hc, checking, notify, exec } from "herdr";
 import { parseContext, parseModel, parseQuota, parseCost } from "./agent-stats.js";
 import { watchAgent, parseShortstat, changeSince, formatChange } from "./watch.js";
+import { findSecrets, secretsInDiff, secretFilesToCommit, secretNews } from "./secrets.js";
+import { loadPrompts, savePrompt, removePrompt, promptLabel, recipients, sentLine } from "./broadcast.js";
+import { watchStatuses, keepEvents, awayStep, summarize } from "./recap.js";
+import { onMainBranch, branchNews } from "./branch.js";
+import { changedFiles, collisions, collisionNews, collisionLine, repoName } from "./collide.js";
 import { pickContext, buildHandoff, parseLines } from "./handoff.js";
 import { castAgents } from "./casting.js";
 import { STATES, filterByState, pairUp } from "./agentview.js";
@@ -102,6 +107,11 @@ const LIFE_WORD = { alarm: "Wake up!", nap: "Napping", rest: "Resting" };
 const moodOf = (status, life) => (status === "idle" ? LIFE_WORD[life] : MOOD[status] ?? "");
 const titleCase = (s) => s[0].toUpperCase() + s.slice(1);
 const STATS_PERIOD = 15000;
+const PROMPTS_KEY = "prompts";
+const RECAP_KEY = "flock.recap";
+const RECAP_PERIOD = 10000;
+const REPO_PERIOD = 30000; // how often the agents' checkouts are looked at for warnings
+const muted = (key) => (shared("ranch.hide") ?? {})[key] === true;
 const SUMMARY_KEY = "flock.summary";
 const SOUND_KEY = "flock.sound";
 // Handoff: how many screen lines to include (a custom number from 1 to 1000 works too).
@@ -195,7 +205,8 @@ export default class Agents extends View {
   init(_props, cx) {
     if (props()?.rename) return this.initRename();
     if (props()?.handoff) return this.initHandoff(cx);
-    if (props()?.sortMenu || props()?.needsList) return;
+    if (props()?.broadcast) return this.initBroadcast();
+    if (props()?.sortMenu || props()?.needsList || props()?.recap) return;
     this.folded = new Set();
     // Each agent's last state and when it changed (ms), kept across restarts.
     try { this.changed = JSON.parse(localStorage.getItem("changed") ?? "{}"); } catch { this.changed = {}; }
@@ -218,6 +229,7 @@ export default class Agents extends View {
     this.lastStatus = {};
     this.diff = {};
     this.summary = {};
+    this.alerts = {}; // a warning line per agent, shown on its card
     this.lastQuotaToast = 0;
     if (!this.ranch.cost) this.ranch.cost = {};
     this.query = "";
@@ -232,8 +244,189 @@ export default class Agents extends View {
     // Each agent's model and context use, read off its screen: { model, ctx }.
     this.stats = {};
     if (checking()) return;
+    // The log behind "While you were away", kept across restarts.
+    try { this.events = JSON.parse(localStorage.getItem("events") ?? "[]"); } catch { this.events = []; }
+    if (!Array.isArray(this.events)) this.events = [];
+    this.statuses = {};
+    this.away = { since: null };
+    this.missed = null; // when you left, while there is a recap to read
+    cx.timer.every(RECAP_PERIOD, (cx) => this.watchAway(cx));
+    this.watchAway(cx);
+    this.seenClash = new Set();
+    this.seenBranch = new Set();
+    this.seenSecrets = new Set();
+    this.screenSecrets = {};
+    cx.timer.every(REPO_PERIOD, (cx) => this.readRepos(cx));
+    this.readRepos(cx);
     cx.timer.every(STATS_PERIOD, (cx) => this.readStats(cx));
     this.readStats(cx);
+  }
+
+  logEvents(events) {
+    this.events = keepEvents(this.events ?? [], events);
+    localStorage.setItem("events", JSON.stringify(this.events));
+  }
+
+  // Runs on a timer, not in render: a window in the background may not draw at all.
+  watchAway(cx) {
+    const list = agents();
+    const seen = watchStatuses(this.statuses, list, Date.now());
+    this.statuses = seen.state;
+    if (seen.events.length) {
+      const names = shared(NAMES_KEY) ?? {};
+      this.logEvents(seen.events.map((e) => ({ ...e, name: names[e.address] ?? "An agent" })));
+    }
+    const away = awayStep(this.away, window()?.active !== false, Date.now());
+    this.away = away;
+    if (away.returned == null || muted("recap")) return;
+    const found = summarize(this.events, away.returned, list.filter((a) => a.status === "blocked").length);
+    if (!found) return;
+    this.missed = away.returned;
+    notify({ title: "While you were away", body: `${found.line}. Click Recap above the agents.`, level: "info", icon: "mods/flock/sprites/sheepdog.svg" });
+    cx.notify();
+  }
+
+  openRecap(cx) {
+    const waiting = agents().filter((a) => a.status === "blocked").length;
+    const found = summarize(this.events, this.missed, waiting);
+    setShared(RECAP_KEY, { line: found?.line ?? "Nothing new", events: found?.events.slice(0, 30) ?? [] });
+    this.missed = null;
+    openOverlay({ mod: "flock", kind: "popup", width: 320, height: 420, props: { recap: true } });
+    cx.notify();
+  }
+
+  // The recap popup: what happened, newest first; a row takes you to that agent.
+  recapList(t) {
+    const recap = shared(RECAP_KEY) ?? { line: "Nothing new", events: [] };
+    const WHAT = { done: "finished a task", needs: "asked for you", warning: "" };
+    const now = Date.now();
+    return v_flex().w_full().p(5).bg(t.popover).text_size(12.8)
+      .child(div().px(8).pt(4).font_semibold().text_color(t.foreground).child("While you were away"))
+      .child(div().px(8).pb(6).text_size(11).text_color(t.dim).child(recap.line))
+      .child(v_flex().id("recap-rows").max_h(340).overflow_y_scrollbar()
+        .children(recap.events.map((e, i) => h_flex().id(`recap-${i}`).min_h(36).px(8).py(3).gap(8).rounded(7).items_center().flex_none()
+          .hover((el) => el.bg(t.hover)).cursor_pointer()
+          .on_click(() => { if (e.pane) run("pane.focus", { pane: e.pane }); closeOverlay(props().overlay); })
+          .child(v_flex().flex_1().min_w(0)
+            .child(div().truncate().text_color(e.kind === "done" ? t.foreground : t.blocked).child(e.kind === "warning" ? e.text : `${e.name} ${WHAT[e.kind]}`))
+            .child(div().truncate().text_size(11).text_color(t.dim).child(e.space ?? "")))
+          .child(div().flex_none().text_size(11).text_color(t.dim).child(`${duration(now - e.at)} ago`)))));
+  }
+
+  // Looks at the checkout of every agent on this computer and warns about what could go wrong there.
+  readRepos(cx) {
+    if (this.readingRepos) return;
+    this.readingRepos = true;
+    cx.spawn(async (cx) => {
+      try {
+        const repos = await this.repoEntries();
+        const alerts = {};
+        this.checkClashes(repos, alerts);
+        this.checkBranches(repos, alerts);
+        this.checkSecrets(repos, alerts); // last, so it wins the card's line
+        if (JSON.stringify(alerts) !== JSON.stringify(this.alerts)) { this.alerts = alerts; cx.notify(); }
+      } finally {
+        this.readingRepos = false;
+      }
+    });
+  }
+
+  // One entry per local agent in a git folder: { agent, address, name, status, top, files, status text, secrets }.
+  async repoEntries() {
+    if (muted("clash") && muted("secrets") && muted("branch")) return [];
+    const names = shared(NAMES_KEY) ?? {};
+    const cast = shared(CAST_KEY) ?? {};
+    const snapshot = panes();
+    const looked = new Map(); // one look per folder, however many agents share it
+    const look = async (cwd) => {
+      const git = (argv) => exec("git", ["-C", cwd, ...argv], { timeout: 4000 });
+      const top = await git(["rev-parse", "--show-toplevel"]);
+      if (top.code !== 0) return null;
+      const status = await git(["status", "--porcelain", "--untracked-files=all"]);
+      if (status.code !== 0) return null;
+      const files = changedFiles(status.stdout);
+      let secrets = [];
+      if (files.length && !muted("secrets")) {
+        const diff = await git(["diff", "HEAD", "-U0", "--no-color", "--no-ext-diff", "--no-textconv"]);
+        secrets = [
+          ...(diff.code === 0 ? secretsInDiff(diff.stdout).map((f) => ({ where: f.file, kind: f.kind, id: f.id })) : []),
+          ...secretFilesToCommit(status.stdout).map((file) => ({ where: file, kind: "secret file", id: file })),
+        ].map((f) => ({ ...f, where: `${top.stdout.trim()}/${f.where}`, file: f.where }));
+      }
+      // The branch checked out here ("HEAD" when detached), and the one the remote calls its default.
+      const head = await git(["symbolic-ref", "--quiet", "--short", "HEAD"]);
+      const origin = await git(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]);
+      const branch = head.code === 0 ? head.stdout.trim() : "";
+      const defaultBranch = origin.code === 0 ? origin.stdout.trim().replace(/^origin\//, "") : "";
+      return { top: top.stdout.trim(), status: status.stdout, files, secrets, branch, defaultBranch };
+    };
+    const entries = await Promise.all(agents().filter((a) => !a.address.includes("/")).map(async (a) => {
+      const cwd = snapshot.find((p) => p.pane === a.pane)?.cwd;
+      if (!cwd) return null;
+      if (!looked.has(cwd)) looked.set(cwd, look(cwd).catch(() => null));
+      const repo = await looked.get(cwd);
+      const hero = cast[a.address];
+      return repo && { ...repo, agent: a, address: a.address, name: names[a.address] ?? (hero ? titleCase(hero) : a.program?.name ?? a.address), status: a.status };
+    }));
+    return entries.filter(Boolean);
+  }
+
+  checkClashes(repos, alerts) {
+    const groups = muted("clash") ? [] : collisions(repos);
+    const news = collisionNews(this.seenClash, groups);
+    this.seenClash = news.seen;
+    for (const g of groups.filter((g) => g.active)) for (const address of g.addresses) alerts[address] = collisionLine(g, address);
+    for (const g of news.fresh) {
+      const first = repos.find((r) => r.address === g.addresses[0]);
+      this.alertToast(first.agent, `${g.names.join(" and ")} share ${repoName(g.top)}`, `${g.files.length} uncommitted ${g.files.length === 1 ? "file" : "files"}. They may overwrite each other; a worktree keeps them apart.`);
+    }
+  }
+
+  // Agents changing files directly on the main branch.
+  checkBranches(repos, alerts) {
+    const found = muted("branch") ? [] : onMainBranch(repos);
+    const news = branchNews(this.seenBranch, found);
+    this.seenBranch = news.seen;
+    for (const r of found.filter((r) => r.active)) alerts[r.address] = `Changing ${r.branch} directly`;
+    for (const r of news.fresh) this.alertToast(r.agent, `${r.name} is changing ${r.branch} directly`, `${repoName(r.top)} has uncommitted changes there. Ask for a branch first.`);
+  }
+
+  // Keys and passwords on any agent's screen, and in the uncommitted changes of the ones on this computer.
+  checkSecrets(repos, alerts) {
+    const off = muted("secrets");
+    const findings = [];
+    for (const a of off ? [] : agents()) {
+      for (const f of this.screenSecrets[a.address] ?? []) findings.push({ ...f, where: `screen:${a.address}`, agent: a });
+    }
+    for (const r of off ? [] : repos) for (const f of r.secrets) findings.push({ ...f, agent: r.agent });
+    for (const f of findings) alerts[f.agent.address] = f.file ? `Secret in ${f.file}` : `${f.kind} on screen`;
+    const news = secretNews(this.seenSecrets, findings);
+    this.seenSecrets = news.seen;
+    const told = new Set(); // agents sharing a folder get one toast between them
+    for (const f of news.fresh) {
+      const key = `${f.where}|${f.id}`;
+      if (told.has(key)) continue;
+      told.add(key);
+      const hero = (shared(CAST_KEY) ?? {})[f.agent.address];
+      const name = (shared(NAMES_KEY) ?? {})[f.agent.address] ?? (hero ? titleCase(hero) : "An agent");
+      if (!f.file) this.alertToast(f.agent, `${name}: ${f.kind} on screen`, "If it is real, treat it as exposed and replace it.");
+      else if (f.kind === "secret file") this.alertToast(f.agent, `${name}: ${f.file} would be committed`, "Git is not ignoring it. Add it to .gitignore.");
+      else this.alertToast(f.agent, `${name}: ${f.kind} in ${f.file}`, "Not committed yet. Take it out first.");
+    }
+  }
+
+  // A warning toast with the animal in its worried pose; it takes you to the agent when clicked.
+  alertToast(a, title, body) {
+    this.logEvents([{ at: Date.now(), kind: "warning", address: a.address, pane: a.pane, space: a.space_name ?? "", text: title }]);
+    const hero = (shared(CAST_KEY) ?? {})[a.address];
+    const variant = (shared(VARIANT_KEY) ?? {})[a.address];
+    notify({
+      title,
+      body,
+      level: "warning",
+      icon: hero ? `mods/flock/sprites/${variant ? `${hero}-alt` : hero}-blocked.svg` : undefined,
+      action: { name: "pane.focus", args: { pane: a.pane } },
+    });
   }
 
   readStats(cx) {
@@ -256,6 +449,7 @@ export default class Agents extends View {
         }
         // The start banner scrolls away: keep the model once seen.
         const out = r.value.stdout;
+        if (this.screenSecrets) this.screenSecrets[address] = findSecrets(out);
         const ctx = parseContext(out), quota = parseQuota(out), cost = parseCost(out);
         next[address] = { model: parseModel(out) ?? before?.model ?? null, ctx, quota, cost };
         // Warnings: context nearly full, quota nearly out, or working without the screen moving.
@@ -370,6 +564,7 @@ export default class Agents extends View {
       stuck: [`${name} looks stuck`, "Working, but its screen hasn't changed for 5 minutes."],
       port: [`${name}: port ${facts.port} is already in use`, "Another process holds it."],
     }[kind];
+    this.logEvents([{ at: Date.now(), kind: "warning", address: a.address, pane: a.pane, space: a.space_name ?? "", text: text[0] }]);
     const post = (body) => notify({
       title: text[0],
       body,
@@ -494,6 +689,107 @@ export default class Agents extends View {
       if (r.code === 0) closeOverlay(p.overlay);
       else console.warn(`flock: hc send ${this.target} failed: ${r.stderr.trim()}`);
     }, () => { this.sent = "failed"; cx.notify(); });
+  }
+
+  initBroadcast() {
+    this.prompts = loadPrompts(localStorage.getItem(PROMPTS_KEY));
+    this.picked = new Set();
+    this.message = "";
+    this.asking = false; // Send was pressed once: press again to confirm
+    this.result = "";
+    this.area = TextareaState.new({ placeholder: "Type a message, or pick a saved prompt above.", value: "", rows: 5 });
+    this.area.on("change", (_e, cx) => { this.message = this.area.value(); this.asking = false; this.result = ""; cx.notify(); });
+  }
+
+  keepPrompts(list, cx) {
+    this.prompts = list;
+    localStorage.setItem(PROMPTS_KEY, JSON.stringify(list));
+    cx.notify();
+  }
+
+  // The second press sends. Who may receive it is checked again at that moment.
+  sendBroadcast(cx) {
+    const to = recipients(agents(), this.picked);
+    const text = this.message.trim();
+    if (!to.length || !text || this.sending) return;
+    if (!this.asking) { this.asking = true; cx.notify(); return; }
+    const names = shared(NAMES_KEY) ?? {};
+    const called = to.map((a) => names[a.address] ?? a.program?.name ?? a.address);
+    this.sending = true;
+    this.asking = false;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const results = await Promise.allSettled(to.map((a) => hc(["send", a.address, text])));
+      const ok = results.map((r) => r.status === "fulfilled" && r.value.code === 0);
+      this.result = sentLine(called.filter((_, i) => ok[i]), called.filter((_, i) => !ok[i]));
+      this.sending = false;
+      this.picked = new Set(to.filter((_, i) => !ok[i]).map((a) => a.address)); // only the failed stay ticked
+      cx.notify();
+    });
+  }
+
+  broadcastBox(t) {
+    const everyone = agents();
+    const cast = shared(CAST_KEY) ?? {};
+    const names = shared(NAMES_KEY) ?? {};
+    const variants = shared(VARIANT_KEY) ?? {};
+    const to = recipients(everyone, this.picked);
+    const label = (s) => div().text_size(10).font_semibold().text_color(t.accent).child(s.toUpperCase());
+    const ready = to.length > 0 && this.message.trim() !== "" && !this.sending;
+    const send = this.sending ? "Sending…" : this.asking ? `Confirm: send to ${to.length}` : `Send to ${to.length} ${to.length === 1 ? "agent" : "agents"}`;
+    const working = to.filter((a) => a.status === "working").length;
+    return v_flex().w_full().h_full().p(18).gap(10).bg(t.popover).text_color(t.foreground)
+      .child(h_flex().items_center().gap(10)
+        .child(v_flex().flex_1().min_w(0)
+          .child(div().text_size(15).font_semibold().child("Send to your agents"))
+          .child(div().text_size(11).text_color(t.dim).child("One message, to everyone you tick. Enter is pressed for you.")))
+        .child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).border(1).border_color(t.border).text_size(10).text_color(t.dim).child("Esc")))
+      .child(div().h(1).w_full().flex_none().bg(t.border))
+      .child(label("Saved prompts"))
+      .child(h_flex().gap(5).flex_wrap().flex_none()
+        .when(this.prompts.length === 0, (el) => el.child(div().text_size(11.5).text_color(t.dim).child("None saved. Type one below and press Save.")))
+        .children(this.prompts.map((p, i) => h_flex().id(`prompt-${i}`).h(24).pl(9).pr(4).gap(4).items_center().flex_none().rounded(12).border(1).border_color(t.border)
+          .text_size(11.5).text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(p)
+          .on_click((_e, cx) => { this.area.set_value(p); this.message = p; this.asking = false; this.result = ""; cx.notify(); })
+          .child(promptLabel(p))
+          .child(div().id(`prompt-remove-${i}`).px(4).rounded(8).text_color(t.dim).hover((s) => s.text_color(t.blocked)).tooltip("Remove this saved prompt")
+            .on_click((_e, cx) => { cx.stop_propagation(); this.keepPrompts(removePrompt(this.prompts, p), cx); }).child("×")))))
+      .child(label("Message"))
+      .child(Textarea.new(this.area).w_full().flex_none().px(8).py(6).rounded(4).border(2).border_color(t.input).bg(t.background).text_size(12).text_color(t.foreground))
+      .child(h_flex().gap(10).items_center()
+        .child(label("Send to"))
+        .child(div().flex_1())
+        .child(div().id("pick-all").text_size(11).text_color(t.dim).cursor_pointer().hover((s) => s.text_color(t.foreground))
+          .on_click((_e, cx) => { this.picked = new Set(everyone.filter((a) => a.status !== "blocked").map((a) => a.address)); this.asking = false; cx.notify(); }).child("All"))
+        .child(div().id("pick-none").text_size(11).text_color(t.dim).cursor_pointer().hover((s) => s.text_color(t.foreground))
+          .on_click((_e, cx) => { this.picked = new Set(); this.asking = false; cx.notify(); }).child("None")))
+      .child(v_flex().id("broadcast-targets").flex_1().min_h(0).overflow_y_scrollbar().gap(4)
+        .when(everyone.length === 0, (el) => el.child(div().p(10).text_size(12).text_color(t.dim).child("No agent is running.")))
+        .children(everyone.map((a) => {
+          const blocked = a.status === "blocked";
+          const on = this.picked.has(a.address) && !blocked;
+          const hero = cast[a.address];
+          return h_flex().id(`bc-${a.address}`).h(40).px(10).gap(10).flex_none().rounded(4).items_center()
+            .border(2).border_color(on ? t.accent : t.border).bg(on ? t.selected : t.raised)
+            .when(blocked, (el) => el.opacity(0.55).tooltip("Needs you: answer it first, or your message would be taken as the answer"))
+            .when(!blocked, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover))
+              .on_click((_e, cx) => { on ? this.picked.delete(a.address) : this.picked.add(a.address); this.asking = false; this.result = ""; cx.notify(); }))
+            .when(Boolean(hero), (el) => el.child(image(`mods/flock/sprites/${variants[a.address] ? `${hero}-alt` : hero}.svg`).w(26).h(26).flex_none()))
+            .child(v_flex().flex_1().min_w(0)
+              .child(div().truncate().text_size(12.5).font_semibold().child(names[a.address] ?? a.program?.name ?? a.address))
+              .child(div().truncate().text_size(10.5).text_color(t.dim).child(a.space_name ?? "")))
+            .child(div().flex_none().text_size(10.5).text_color(blocked ? t.blocked : t.muted).child(MOOD[a.status] ?? ""))
+            .child(div().flex_none().size(14).rounded(3).border(1).border_color(on ? t.accent : t.input).bg(on ? t.accent : t.raised));
+        })))
+      .when(working > 0 && !this.result, (el) => el.child(div().text_size(11).text_color(t.done).child(`${working} ${working === 1 ? "is" : "are"} working: this arrives as the next message.`)))
+      .when(Boolean(this.result), (el) => el.child(div().text_size(11.5).text_color(t.foreground).child(this.result)))
+      .child(h_flex().gap(8).justify_end().items_center()
+        .child(div().id("prompt-save").h(32).px(14).flex().items_center().rounded(4).border(2).border_color(t.input).bg(t.raised).text_size(12.5).font_semibold()
+          .cursor_pointer().on_click((_e, cx) => this.keepPrompts(savePrompt(this.prompts, this.message), cx)).child("Save prompt"))
+        .child(div().flex_1())
+        .child(div().id("broadcast-send").h(32).px(16).flex().items_center().rounded(4).border(2).border_color(ready ? t.solid : t.input).bg(ready ? t.solid : t.raised)
+          .text_color(ready ? t.solid_foreground : t.foreground).text_size(12.5).font_semibold()
+          .when(ready, (el) => el.cursor_pointer().on_click((_e, cx) => this.sendBroadcast(cx))).when(!ready, (el) => el.opacity(0.45)).child(send)));
   }
 
   handoffBox(t) {
@@ -779,8 +1075,10 @@ export default class Agents extends View {
     const t = theme();
     if (props()?.rename) return this.renameBox(t);
     if (props()?.handoff) return this.handoffBox(t);
+    if (props()?.broadcast) return this.broadcastBox(t);
     if (props()?.needsList) return this.needsList(t);
     if (props()?.sortMenu) return this.sortMenu(t);
+    if (props()?.recap) return this.recapList(t);
     const collapsed = narrow();
     const sort = sortOf();
     let list = agents();
@@ -926,11 +1224,12 @@ export default class Agents extends View {
       // One size for every card (the Servers cards are the same): a title line, a detail line, two thin bars under them.
       const title = hero ? names[a.address] ?? titleCase(hero) : place || session || label(a);
       const detailParts = change ? [] : [hero ? place : null, stat?.model, stat?.cost != null ? `$${stat.cost.toFixed(2)}` : null, hero ? session : place ? session : null].filter(Boolean);
-      const line2 = change ? `\u270e ${change}` : detailParts.join(" \u00b7 ");
-      const hint = [hero ? names[a.address] ?? titleCase(hero) : null, place, session, stat?.model, hasCtx ? `HP ${stat.ctx}%` : null, hasQuota ? `SP ${Math.max(0, 100 - stat.quota)}% left` : null].filter(Boolean).join(" \u00b7 ");
+      const alert = this.alerts?.[a.address] ?? null;
+      const line2 = alert ? `\u26a0 ${alert}` : change ? `\u270e ${change}` : detailParts.join(" \u00b7 ");
+      const hint = [this.alerts?.[a.address], hero ? names[a.address] ?? titleCase(hero) : null, place, session, stat?.model, hasCtx ? `HP ${stat.ctx}%` : null, hasQuota ? `SP ${Math.max(0, 100 - stat.quota)}% left` : null].filter(Boolean).join(" \u00b7 ");
       if (twoCol) {
         // Two to a row: the animal, its name and the space it is connected to (red while it needs you or its alarm rings); the pin and the state share the corner.
-        const short = a.space_name || (hero ? moodOf(a.status, life) : stat?.model ?? line2);
+        const short = alert ? `\u26a0 ${a.space_name || alert}` : a.space_name || (hero ? moodOf(a.status, life) : stat?.model ?? line2);
         return h_flex().id(`ag-${a.address}`).relative().h(CARD_HEIGHT).flex_1().min_w(0).px(6).gap(6).items_center().rounded(8).border(1)
           .border_color(a.focused ? t.input : t.border)
           .when(a.focused, (el) => el.bg(t.selected))
@@ -946,7 +1245,7 @@ export default class Agents extends View {
           .when(Boolean(sprite), (el) => el.child(div().id(`agent-sprite-${a.address}`).flex_none().w(SPRITE_SIZE).h(SPRITE_SIZE).child(sprite)))
           .child(v_flex().flex_1().min_w(0).gap(2).pb(hasCtx || hasQuota ? 5 : 0)
             .child(div().truncate().text_size(12).font_semibold().text_color(t.foreground).child(title))
-            .child(div().truncate().text_size(10.5).text_color(life === "alarm" || a.status === "blocked" ? t.blocked : t.muted).child(short || "")))
+            .child(div().truncate().text_size(10.5).text_color(alert || life === "alarm" || a.status === "blocked" ? t.blocked : t.muted).child(short || "")))
           .when(hasCtx || hasQuota, (el) => el.child(h_flex().absolute().left(SPRITE_SIZE + 14).right(8).bottom(5).gap(5)
             .when(hasCtx, (b) => b.child(this.miniBar(t, stat.ctx, stat.ctx >= CTX_DANGER ? t.blocked : stat.ctx >= CTX_WARN ? t.done : t.working)))
             .when(hasQuota, (b) => b.child(this.miniBar(t, Math.max(0, 100 - stat.quota), 100 - stat.quota <= 10 ? t.blocked : 100 - stat.quota <= 30 ? t.done : t.accent)))))
@@ -994,7 +1293,7 @@ export default class Agents extends View {
             .when(life === "alarm", (d) => d.child(alarmClock()))
             .when(kidsList.length > 0 && Boolean(hero), (d) => d.child(this.babies(variants[a.address] ? `${hero}-alt` : hero, kidsList)))
             .when(a.status === "working", (d) => d.child(workingDots(t))))
-          .when(Boolean(line2), el => el.child(div().min_w(0).truncate().text_size(11.5).text_color(change ? t.accent : idle || hero ? t.muted : t.dim).child(line2))))
+          .when(Boolean(line2), el => el.child(div().min_w(0).truncate().text_size(11.5).text_color(alert ? t.blocked : change ? t.accent : idle || hero ? t.muted : t.dim).child(line2))))
         // HP (context used) and SP (5-hour quota left): two thin bars along the bottom, hover for the numbers.
         .when(hasCtx || hasQuota, el => el.child(h_flex().absolute().left(SPRITE_SIZE + 20).right(10).bottom(5).gap(6)
           .when(hasCtx, (b) => b.child(this.miniBar(t, stat.ctx, stat.ctx >= CTX_DANGER ? t.blocked : stat.ctx >= CTX_WARN ? t.done : t.working)))
@@ -1087,9 +1386,15 @@ export default class Agents extends View {
               .tooltip("Bring everyone back")
               .on_click((_e, cx) => { tuckedAway.forEach((a) => this.settle(a.address, false)); cx.notify(); })
               .child(`✓ ${tuckedAway.length} in the barn`)))
+            .when(this.missed != null, (el) => el.child(div().id("ag-recap").px(6).h(18).flex().items_center().rounded(5).bg(t.accent + "26").text_size(10.5)
+              .font_semibold().text_color(t.accent).cursor_pointer().tooltip("What happened while you were away")
+              .on_click((_e, cx) => this.openRecap(cx)).child("Recap")))
             .when(filter.id !== "all", (el) => el.child(div().id("ag-filter").px(6).h(18).flex().items_center().rounded(5).bg(t.accent + "26").text_size(10.5)
               .font_semibold().text_color(t.accent).cursor_pointer().tooltip("Showing only this. Click to show everyone.")
               .on_click((_e, cx) => { setShared(FILTER_KEY, "all"); cx.notify(); }).child(`${filter.label} \u00d7`)))
+            .child(div().id("ag-broadcast").cursor_pointer().text_size(13).text_color(t.dim).hover((s) => s.text_color(t.foreground))
+              .tooltip("Saved prompts: send one message to several agents")
+              .on_click(() => openOverlay({ mod: "flock", kind: "dialog", width: 480, height: 640, props: { broadcast: true } })).child("⇉"))
             .child(div().id("ag-find").cursor_pointer().text_color(this.finding ? t.accent : t.dim).tooltip("Find an animal")
               .on_click((_e, cx) => {
                 this.finding = !this.finding;

@@ -168,7 +168,7 @@ def update_pill(pen, x1, y, text="Update to v0.3.0"):
 
 def settings_picture(path, theme="dark", s=2):
     """The "Ranch settings" popup."""
-    w, h = 280, 460
+    w, h = 280, 636
     pop = (92, 27, 80) if theme == "dark" else (222, 232, 200)
     img = Image.new("RGB", (round(w * s), round(h * s)), pop)
     pen = Pen(img, s, theme)
@@ -178,7 +178,11 @@ def settings_picture(path, theme="dark", s=2):
     pen.text(18, 34, "Untick what you don't want to see.", 11.5, c["dim"])
     rows = [("Reviewer", "Scout and the PR panel's space", True), ("Servers", "dev servers running in your spaces", True),
             ("Worktrees", "each repo's worktrees", False), ("Ranch board", "the tree, tasks done today and spend", True), ("Chat button", "the parrot in the top bar", True),
-            ("Version and update button", "bottom right of the window", True)]
+            ("Version and update button", "bottom right of the window", True),
+            ("Collision warnings", "two agents changing one folder", True),
+            ("Secret watch", "keys on screens and in changes", True),
+            ("Wrong branch warning", "changes made on main or master", True),
+            ("Away recap", "what happened while you were gone", True)]
     y = 62
     for label, note, on in rows:
         pen.box(18, y + 12, 34, y + 28, 4, fill=c["gold"] if on else None, outline=c["gold"] if on else c["border"])
@@ -203,7 +207,7 @@ def settings_picture(path, theme="dark", s=2):
 
 
 def chat_picture(path, theme="dark", s=2):
-    """Ranch Chat as the right side panel (368 wide): plain chat bubbles, the parrot's picture, the small model button."""
+    """Ranch Chat as the right side panel (368 wide): plain chat bubbles, the parrot's picture, the one-tap questions."""
     w, h = 368, 560
     pop = (74, 18, 64) if theme == "dark" else (232, 240, 214)
     img = Image.new("RGB", (round(w * s), round(h * s)), pop)
@@ -242,8 +246,16 @@ def chat_picture(path, theme="dark", s=2):
         for k, line in enumerate(lines):
             pen.text(55, y + 7 + k * 17, line, 12.5, c["fg"])
         y += hgt + 8
-    pen.box(44, y, 44 + 58, y + 28, 12, fill=bub)
-    pen.text(55, y + 6, "typing\u2026", 12, c["dim"])
+    pen.text(44, y - 4, "Copy", 11, c["dim"])
+    chips = h - 116  # two rows, as they wrap in the window
+    x = 12
+    for label in ["Who needs me?", "Any clashes?", "What next?", "Standup"]:
+        cw = pen.d.textlength(label, font=font(11.5 * s)) / s + 18
+        if x + cw > w - 12:
+            x, chips = 12, chips + 29
+        pen.box(x, chips, x + cw, chips + 24, 12, outline=c["border"])
+        pen.text(x + 9, chips + 5, label, 11.5, c["muted"])
+        x += cw + 5
     pen.box(12, h - 52, w - 76, h - 16, 18, outline=c["gold"], fill=bub)
     pen.text(26, h - 42, "Message the parrot\u2026", 12.5, c["dim"])
     pen.box(w - 68, h - 52, w - 12, h - 16, 18, fill=c["gold"])
